@@ -34,7 +34,7 @@ func main() {
 	go func() {
 		<-ctx.Done()
 		stop()
-		task.runMu.Lock()
+		task.waitForRun()
 		os.Exit(0)
 	}()
 	sdkruntime.ServeManifestWithOptions(manifestJSON, version,
@@ -83,6 +83,23 @@ type themeTask struct {
 	settings    settings
 	settingsErr error
 	runMu       sync.Mutex
+	activeRun   *themeRun
+}
+
+type themeRun struct {
+	mode     string
+	finished chan struct{}
+}
+
+var errPreviewAlreadyRunning = errors.New("ThemeMaker Preview is already running")
+
+func (t *themeTask) waitForRun() {
+	t.runMu.Lock()
+	active := t.activeRun
+	t.runMu.Unlock()
+	if active != nil {
+		<-active.finished
+	}
 }
 
 func (t *themeTask) configure(_ context.Context, entries []*pluginv1.ConfigEntry) error {
@@ -112,6 +129,9 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 		return nil, status.FromContextError(err).Err()
 	}
 	done, cancel, err := t.startTask(mode)
+	if errors.Is(err, errPreviewAlreadyRunning) {
+		return taskResponse(map[string]any{"mode": mode, "status": "running", "already_running": true})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -134,14 +154,21 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 }
 
 func (t *themeTask) startTask(mode string) (<-chan taskOutcome, context.CancelFunc, error) {
+	t.runMu.Lock()
+	defer t.runMu.Unlock()
 	if err := t.lifetime.Err(); err != nil {
 		return nil, nil, status.FromContextError(err).Err()
 	}
-	if !t.runMu.TryLock() {
+	if active := t.activeRun; active != nil {
+		if mode == "preview" && active.mode == mode {
+			return nil, nil, errPreviewAlreadyRunning
+		}
 		return nil, nil, status.Error(codes.AlreadyExists, "another ThemeMaker task is running")
 	}
 	jobCtx, cancel := context.WithTimeout(t.lifetime, previewRunTimeout)
 	done := make(chan taskOutcome, 1)
+	active := &themeRun{mode: mode, finished: make(chan struct{})}
+	t.activeRun = active
 	go func() {
 		defer cancel()
 		var store previewStateStore
@@ -152,6 +179,9 @@ func (t *themeTask) startTask(mode string) (<-chan taskOutcome, context.CancelFu
 		if err != nil {
 			log.Printf("ThemeMaker %s stopped: %v", mode, err)
 		}
+		t.runMu.Lock()
+		t.activeRun = nil
+		close(active.finished)
 		t.runMu.Unlock()
 		done <- taskOutcome{output: output, err: err}
 	}()

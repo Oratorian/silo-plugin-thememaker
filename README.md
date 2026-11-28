@@ -23,7 +23,7 @@ Preview needs read access to the library. Generation also needs a writable media
 
 ## Run and play themes
 
-Select **Run Preview** in **ThemeMaker Libraries and Preview**. The page shows the latest report with the proposed episodes, intro timestamps, skip reasons, and errors. Use **Refresh results** while a run is in progress. Preview runs started from **Admin > Server > Scheduled Tasks** also update the report there.
+Select **Run Preview** in **ThemeMaker Libraries and Preview**. The page shows the latest report with the proposed episodes, intro timestamps, skip reasons, and errors. Use **Refresh results** while a run is in progress. Preview runs started from **Admin > Server > Scheduled Tasks** also update the report there. Additional Preview requests acknowledge the active run. The report shows when the background scan has finished.
 
 ThemeMaker paces its catalog reads. If Silo returns HTTP 429, ThemeMaker honors `Retry-After` and retries. If the rate limit persists, Preview shows the results collected before the run stopped.
 

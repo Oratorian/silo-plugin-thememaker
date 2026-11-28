@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
@@ -95,7 +96,7 @@ func (p *libraryPage) Handle(ctx context.Context, req *pluginv1.HandleHTTPReques
 		case "preview":
 			outcome := "started"
 			if err := p.startPreview(); err != nil {
-				if status.Code(err) == codes.AlreadyExists {
+				if errors.Is(err, errPreviewAlreadyRunning) || status.Code(err) == codes.AlreadyExists {
 					outcome = "busy"
 				} else {
 					log.Printf("ThemeMaker could not start Preview: %v", err)

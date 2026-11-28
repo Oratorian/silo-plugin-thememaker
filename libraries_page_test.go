@@ -13,8 +13,6 @@ import (
 	"time"
 
 	pluginv1 "github.com/Silo-Server/silo-plugin-sdk/pkg/pluginproto/silo/plugin/v1"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
@@ -67,7 +65,7 @@ func TestLibraryPagePreview(t *testing.T) {
 	page.startPreview = func() error {
 		starts++
 		if starts > 1 {
-			return status.Error(codes.AlreadyExists, "Preview is running")
+			return errPreviewAlreadyRunning
 		}
 		return nil
 	}
