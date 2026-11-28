@@ -15,17 +15,19 @@ Use a Silo build that supports the v2 admin catalog listing, local theme songs, 
 | `generation_enabled` | Off by default. Turn it on after reviewing a preview. |
 | `max_themes` | Maximum number of new themes written per Generate run across all selected libraries. Defaults to `1`. |
 
-After saving the connection settings, open **ThemeMaker Libraries** from ThemeMaker's actions menu. Tick the enabled TV or mixed libraries you want and select **Save selection**. The new selection applies on the next run. An empty selection pauses Preview and Generate.
+After saving the connection settings, open **ThemeMaker Libraries and Preview** from ThemeMaker's actions menu. Tick the enabled TV or mixed libraries you want and select **Save selection**. The new selection applies on the next run. An empty selection pauses Preview and Generate. Use **Back to ThemeMaker settings** to return to the Silo admin page.
 
-If you are upgrading from v0.1, open **ThemeMaker Libraries** before editing the connection settings. Your previous library appears checked if it is still available. Save the checklist to keep the selection separately from the connection settings.
+If you are upgrading from v0.1, open the picker before editing the connection settings. Your previous library appears checked if it is still available. Save the checklist to keep the selection separately from the connection settings.
 
 Preview needs read access to the library. Generation also needs a writable media mount and a filesystem that supports hard links for publishing completed files. ThemeMaker preserves existing themes, including series with a `theme-music` directory. It skips ambiguous series folders, symlinks, `.strm` files, and episodes without a usable intro.
 
 ## Run and play themes
 
-In **Admin > Server > Scheduled Tasks**, select **Run Now** on **ThemeMaker Preview** and check the Silo process logs for the proposed episode and timestamps. In Docker, use `docker logs silo` or the name of your Silo container. Then enable generation in the plugin settings and run **ThemeMaker Generate**.
+Select **Run Preview** in **ThemeMaker Libraries and Preview**. The page shows the latest report with the proposed episodes, intro timestamps, skip reasons, and errors. Use **Refresh results** while a run is in progress. Preview runs started from **Admin > Server > Scheduled Tasks** also update the report there.
 
-Preview defaults to startup. Generate defaults to 03:19 in the Silo process time zone. Clear a task's triggers in Silo to keep it available through **Run Now** alone. Jobs still running after four seconds continue in the plugin process for up to 30 minutes. Check the logs for completion and per-series results. [Silo task schedules](https://github.com/Silo-Server/silo-server/blob/main/docs/admin-tasks-api.md)
+After reviewing the preview, enable generation in the plugin settings and run **ThemeMaker Generate** from **Scheduled Tasks**.
+
+Preview defaults to startup. Generate defaults to 03:19 in the Silo process time zone. Clear a task's triggers in Silo to keep it available through **Run Now** alone. Jobs still running after four seconds continue in the plugin process for up to 30 minutes. [Silo task schedules](https://github.com/Silo-Server/silo-server/blob/main/docs/admin-tasks-api.md)
 
 Silo discovers the saved audio through library monitoring or a scan. If the theme does not appear after generation, scan the library. Turn on **Theme music** in the web profile's title page settings to hear it. [Silo theme audio](https://github.com/Silo-Server/silo-server/blob/main/docs/catalog-api.md#local-theme-songs)
 

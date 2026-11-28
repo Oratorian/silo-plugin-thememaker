@@ -1,6 +1,6 @@
 {
   "plugin_id": "oratorian.thememaker",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "category": "Media",
@@ -14,7 +14,7 @@
     "display_name": "ThemeMaker",
     "summary": "Create TV theme songs from the intro markers Silo already has.",
     "description_markdown": "ThemeMaker picks a representative marked episode in each series and extracts its intro as theme.mp3. Existing theme songs are preserved.",
-    "setup_markdown": "Save your Silo URL, administrator API key, and local media root. Open ThemeMaker Libraries from the plugin actions and tick the libraries to process. Run ThemeMaker Preview before enabling generation.",
+    "setup_markdown": "Save your Silo URL, administrator API key, and local media root. Open ThemeMaker Libraries and Preview from the plugin actions to select libraries and run a preview before enabling generation.",
     "publisher_name": "Oratorian",
     "license_spdx": "NOASSERTION"
   },
@@ -23,7 +23,7 @@
       "type": "scheduled_task.v1",
       "id": "preview",
       "display_name": "ThemeMaker Preview",
-      "description": "Show which episode intro would be used for each series without changing media files.",
+      "description": "Show which episode intro would be used for each series without changing media files. View the report in ThemeMaker Libraries and Preview.",
       "scheduled_task": { "default_trigger": { "type": "startup" } }
     },
     {
@@ -36,7 +36,7 @@
     {
       "type": "http_routes.v1",
       "id": "library_selection",
-      "display_name": "ThemeMaker Libraries"
+      "display_name": "ThemeMaker Libraries and Preview"
     }
   ],
   "http_routes": [
@@ -46,7 +46,7 @@
       "path": "/libraries",
       "access": "admin",
       "navigable": true,
-      "navigation_label": "ThemeMaker Libraries",
+      "navigation_label": "ThemeMaker Libraries and Preview",
       "navigation_kind": "admin"
     },
     {
@@ -60,7 +60,7 @@
     {
       "key": "thememaker",
       "title": "ThemeMaker settings",
-      "json_schema": "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{\"server_url\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"library_id\":{\"type\":\"string\"},\"media_root\":{\"type\":\"string\"},\"ffmpeg_path\":{\"type\":\"string\"},\"generation_enabled\":{\"type\":\"boolean\",\"default\":false},\"max_themes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"default\":1}}}",
+      "json_schema": "{\"type\":\"object\",\"additionalProperties\":false,\"patternProperties\":{\"^library_id$\":{\"type\":\"string\",\"deprecated\":true}},\"properties\":{\"server_url\":{\"type\":\"string\"},\"api_key\":{\"type\":\"string\"},\"media_root\":{\"type\":\"string\"},\"ffmpeg_path\":{\"type\":\"string\"},\"generation_enabled\":{\"type\":\"boolean\",\"default\":false},\"max_themes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":100,\"default\":1}}}",
       "admin_form": {
         "fields": [
           {
