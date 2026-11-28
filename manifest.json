@@ -16,7 +16,7 @@
     "description_markdown": "ThemeMaker picks a representative marked episode in each series and extracts its intro as theme.mp3. You can refresh a selected series from the ThemeMaker admin page and keep a backup of its previous MP3.",
     "setup_markdown": "Save your Silo URL, administrator API key, and local media root. Open ThemeMaker Libraries and Preview from the plugin actions to select libraries and run a preview before enabling generation.",
     "publisher_name": "Oratorian",
-    "license_spdx": "NOASSERTION"
+    "license_spdx": "GPL-3.0-only"
   },
   "capabilities": [
     {

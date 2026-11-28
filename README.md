@@ -54,3 +54,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o dist/thememaker-linu
 ```
 
 For Linux ARM64, use `GOARCH=arm64` and name the output `dist/thememaker-linux-arm64`. The resulting binary includes its manifest and supports the `manifest` subcommand.
+
+## License
+
+ThemeMaker is licensed under the GNU General Public License version 3 (`GPL-3.0-only`). See [LICENSE](LICENSE).
