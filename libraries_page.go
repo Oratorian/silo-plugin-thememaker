@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
@@ -108,7 +109,8 @@ func (p *libraryPage) Handle(ctx context.Context, req *pluginv1.HandleHTTPReques
 			return libraryPageText(http.StatusBadRequest, "Action unavailable."), nil
 		}
 	}
-	data := libraryPageData{Theme: theme}
+	// Change the URL on refresh so the browser fetches the report while staying at #preview.
+	data := libraryPageData{Theme: theme, RefreshToken: rand.Text()}
 	host := p.host()
 	if host == nil {
 		data.Error = "ThemeMaker could not reach Silo. Reload this page and try again."
@@ -235,6 +237,7 @@ type libraryPageData struct {
 	Preview          *previewReport
 	PreviewMessage   string
 	PreviewError     string
+	RefreshToken     string
 }
 
 func libraryChoices(libraries []themeLibrary, selected []string) []libraryChoice {
@@ -337,6 +340,7 @@ var librariesTemplate = template.Must(template.New("libraries").Parse(`<!doctype
         </form>
         {{end}}
         <form method="get" action="#preview">
+          <input type="hidden" name="refresh" value="{{.RefreshToken}}">
           {{if .Theme}}<input type="hidden" name="theme" value="{{.Theme}}">{{end}}
           <button type="submit">Refresh results</button>
         </form>

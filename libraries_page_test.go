@@ -89,6 +89,12 @@ func TestLibraryPagePreview(t *testing.T) {
 	}
 
 	html := string(call(http.MethodGet, nil, http.StatusOK).GetBody())
+	refreshField := regexp.MustCompile(`name="refresh" value="[A-Z2-7]+"`)
+	firstRefresh := refreshField.FindString(html)
+	nextHTML := string(call(http.MethodGet, nil, http.StatusOK).GetBody())
+	if nextRefresh := refreshField.FindString(nextHTML); firstRefresh == "" || nextRefresh == "" || firstRefresh == nextRefresh {
+		t.Error("Refresh results must use a fresh URL even when the page fragment is unchanged")
+	}
 	for _, want := range []string{
 		`href="/admin/plugins/oratorian.thememaker"`,
 		`<input type="hidden" name="theme" value="dark">`,
