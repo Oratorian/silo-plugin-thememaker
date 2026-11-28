@@ -1,1 +1,6 @@
 silo-plugin-sdk/
+/dist/
+/thememaker
+/thememaker.exe
+/go.work
+/go.work.sum
