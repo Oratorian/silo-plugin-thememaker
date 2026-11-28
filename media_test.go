@@ -28,12 +28,22 @@ func TestPublishRefreshedThemePreservesPreviousMP3AndCuratedAudio(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
+	if err := series.Chmod(themeName, 0600); err != nil {
+		t.Fatal(err)
+	}
 	original, err := refreshTarget(series)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := publishRefreshedTheme(t.Context(), series, original, ".stage.tmp"); err != nil {
 		t.Fatal(err)
+	}
+	replacement, err := refreshTarget(series)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replacement.Mode().Perm() != original.Mode().Perm() {
+		t.Fatalf("theme mode = %o, original mode = %o", replacement.Mode().Perm(), original.Mode().Perm())
 	}
 	backups, err := fs.Glob(series.FS(), ".thememaker-previous-*.mp3.bak")
 	if err != nil || len(backups) != 1 {

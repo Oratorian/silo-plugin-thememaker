@@ -277,6 +277,9 @@ func publishRefreshedTheme(ctx context.Context, series *os.Root, original fs.Fil
 	if !sameThemeFile(original, current) {
 		return errRefreshThemeChanged
 	}
+	if err := series.Chmod(tempName, original.Mode().Perm()); err != nil {
+		return fmt.Errorf("preserve theme.mp3 permissions: %w", err)
+	}
 	backupName := ".thememaker-previous-" + rand.Text() + ".mp3.bak"
 	if err := series.Link(themeName, backupName); err != nil {
 		return fmt.Errorf("preserve previous theme.mp3: %w", err)
