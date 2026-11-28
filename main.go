@@ -108,36 +108,14 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 	if mode != "preview" && mode != "generate" {
 		return nil, status.Error(codes.InvalidArgument, "unknown ThemeMaker task")
 	}
-	cfg, err := t.configuredSettings()
+	if err := ctx.Err(); err != nil {
+		return nil, status.FromContextError(err).Err()
+	}
+	done, cancel, err := t.startTask(mode)
 	if err != nil {
-		return nil, status.Error(codes.FailedPrecondition, err.Error())
-	}
-	if mode == "generate" && !cfg.generationEnabled {
-		log.Print("ThemeMaker Generate is disabled in plugin settings")
-		return taskResponse(map[string]any{"mode": mode, "status": "disabled"})
-	}
-	if cfg.serverURL == "" || cfg.apiKey == "" || !filepath.IsAbs(cfg.mediaRoot) {
-		return nil, status.Error(codes.FailedPrecondition, "configure the Silo URL, administrator API key, and absolute media root")
-	}
-	client, err := newSiloClient(cfg.serverURL, cfg.apiKey)
-	if err != nil {
-		return nil, status.Error(codes.FailedPrecondition, err.Error())
-	}
-	if !t.runMu.TryLock() {
-		return nil, status.Error(codes.AlreadyExists, "another ThemeMaker task is running")
+		return nil, err
 	}
 	// Silo may give the RPC only 10 seconds. Keep longer work in this plugin process.
-	jobCtx, cancel := context.WithTimeout(t.lifetime, 30*time.Minute)
-	done := make(chan taskOutcome, 1)
-	go func() {
-		defer cancel()
-		output, err := executeTask(jobCtx, client, runtimeSelectionStore(), cfg, mode)
-		if err != nil {
-			log.Printf("ThemeMaker %s stopped: %v", mode, err)
-		}
-		t.runMu.Unlock()
-		done <- taskOutcome{output: output, err: err}
-	}()
 	timer := time.NewTimer(4 * time.Second)
 	defer timer.Stop()
 	select {
@@ -155,6 +133,71 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 	}
 }
 
+func (t *themeTask) startTask(mode string) (<-chan taskOutcome, context.CancelFunc, error) {
+	if err := t.lifetime.Err(); err != nil {
+		return nil, nil, status.FromContextError(err).Err()
+	}
+	if !t.runMu.TryLock() {
+		return nil, nil, status.Error(codes.AlreadyExists, "another ThemeMaker task is running")
+	}
+	jobCtx, cancel := context.WithTimeout(t.lifetime, previewRunTimeout)
+	done := make(chan taskOutcome, 1)
+	go func() {
+		defer cancel()
+		var store previewStateStore
+		if host := sdkruntime.Host(); host != nil {
+			store = host
+		}
+		output, err := t.runTask(jobCtx, store, mode)
+		if err != nil {
+			log.Printf("ThemeMaker %s stopped: %v", mode, err)
+		}
+		t.runMu.Unlock()
+		done <- taskOutcome{output: output, err: err}
+	}()
+	return done, cancel, nil
+}
+
+func (t *themeTask) runTask(ctx context.Context, store previewStateStore, mode string) (map[string]any, error) {
+	if mode != "preview" {
+		return t.runConfiguredTask(ctx, store, mode)
+	}
+	report, err := beginPreview(ctx, store)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "start Preview report: %v", err)
+	}
+	output, runErr := t.runConfiguredTask(ctx, store, mode)
+	// A canceled or timed-out preview also needs a terminal result.
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := completePreview(finishCtx, store, report, output, runErr); err != nil {
+		log.Printf("ThemeMaker could not save the Preview report: %v", err)
+		if runErr == nil {
+			return nil, status.Errorf(codes.Unavailable, "save Preview report: %v", err)
+		}
+	}
+	return output, runErr
+}
+
+func (t *themeTask) runConfiguredTask(ctx context.Context, store librarySelectionStore, mode string) (map[string]any, error) {
+	cfg, err := t.configuredSettings()
+	if err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	if mode == "generate" && !cfg.generationEnabled {
+		log.Print("ThemeMaker Generate is disabled in plugin settings")
+		return map[string]any{"mode": mode, "status": "disabled"}, nil
+	}
+	if cfg.serverURL == "" || cfg.apiKey == "" || !filepath.IsAbs(cfg.mediaRoot) {
+		return nil, status.Error(codes.FailedPrecondition, "configure the Silo URL, administrator API key, and absolute media root")
+	}
+	client, err := newSiloClient(cfg.serverURL, cfg.apiKey)
+	if err != nil {
+		return nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
+	return executeTask(ctx, client, store, cfg, mode)
+}
+
 func taskMode(key string) string {
 	// Silo's scheduler prefixes the capability ID with the installation ID.
 	if installed, ok := strings.CutPrefix(key, "plugin:"); ok {
@@ -169,7 +212,7 @@ func executeTask(ctx context.Context, client themeCatalog, store librarySelectio
 		return nil, status.Errorf(codes.Unavailable, "load ThemeMaker library selection: %v", err)
 	}
 	if len(ids) == 0 {
-		log.Print("ThemeMaker has no selected libraries. Open ThemeMaker Libraries to select which libraries to process")
+		log.Print("ThemeMaker has no selected libraries. Open ThemeMaker Libraries and Preview to select libraries")
 		return map[string]any{"mode": mode, "status": "no_libraries"}, nil
 	}
 	var ffmpeg string
