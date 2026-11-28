@@ -28,25 +28,36 @@ type seriesResult struct {
 	candidate *themeCandidate
 }
 
-func runThemes(ctx context.Context, client themeCatalog, cfg settings, root *os.Root, mode, ffmpeg string) (map[string]any, error) {
-	series, err := client.listSeries(ctx, cfg.libraryID)
-	if err != nil {
-		return nil, fmt.Errorf("list TV series: %w", err)
+func runThemes(ctx context.Context, client themeCatalog, libraryIDs []string, maxThemes int, root *os.Root, mode, ffmpeg string) (map[string]any, error) {
+	type librarySeries struct {
+		libraryID string
+		show      catalogSeries
+	}
+	var series []librarySeries
+	for _, id := range libraryIDs {
+		shows, err := client.listSeries(ctx, id)
+		if err != nil {
+			return nil, fmt.Errorf("list TV series in library %q: %w", id, err)
+		}
+		for _, show := range shows {
+			series = append(series, librarySeries{libraryID: id, show: show})
+		}
 	}
 	counts := map[string]int{"planned": 0, "generated": 0, "existing": 0, "skipped": 0, "failed": 0}
 	details := []any{}
 	limitReached := false
-	for _, show := range series {
+	for _, entry := range series {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if mode == "generate" && counts["generated"] >= cfg.maxThemes {
+		if mode == "generate" && counts["generated"] >= maxThemes {
 			limitReached = true
 			break
 		}
-		result := processSeries(ctx, client, cfg.libraryID, root, show, ffmpeg)
+		show := entry.show
+		result := processSeries(ctx, client, entry.libraryID, root, show, ffmpeg)
 		counts[result.status]++
-		detail := map[string]any{"series_id": show.ID, "title": show.Title, "status": result.status}
+		detail := map[string]any{"library_id": entry.libraryID, "series_id": show.ID, "title": show.Title, "status": result.status}
 		if result.reason != "" {
 			detail["reason"] = result.reason
 			log.Printf("ThemeMaker %s %q: %s (%s)", mode, show.Title, result.status, result.reason)

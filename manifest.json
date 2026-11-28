@@ -1,6 +1,6 @@
 {
   "plugin_id": "oratorian.thememaker",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "checksum": "__CHECKSUM__",
   "silo_api_version": "v1",
   "category": "Media",
@@ -14,7 +14,7 @@
     "display_name": "ThemeMaker",
     "summary": "Create TV theme songs from the intro markers Silo already has.",
     "description_markdown": "ThemeMaker picks a representative marked episode in each series and extracts its intro as theme.mp3. Existing theme songs are preserved.",
-    "setup_markdown": "Configure a Silo URL, an administrator API key, a TV library ID, and its local media root. Run ThemeMaker Preview before enabling generation.",
+    "setup_markdown": "Save your Silo URL, administrator API key, and local media root. Open ThemeMaker Libraries from the plugin actions and tick the libraries to process. Run ThemeMaker Preview before enabling generation.",
     "publisher_name": "Oratorian",
     "license_spdx": "NOASSERTION"
   },
@@ -32,6 +32,28 @@
       "display_name": "ThemeMaker Generate",
       "description": "Write missing theme.mp3 files from episode intros when generation is enabled.",
       "scheduled_task": { "default_trigger": { "type": "daily", "time_of_day": "03:19" } }
+    },
+    {
+      "type": "http_routes.v1",
+      "id": "library_selection",
+      "display_name": "ThemeMaker Libraries"
+    }
+  ],
+  "http_routes": [
+    {
+      "id": "view_libraries",
+      "method": "GET",
+      "path": "/libraries",
+      "access": "admin",
+      "navigable": true,
+      "navigation_label": "ThemeMaker Libraries",
+      "navigation_kind": "admin"
+    },
+    {
+      "id": "save_libraries",
+      "method": "POST",
+      "path": "/libraries",
+      "access": "admin"
     }
   ],
   "global_config_schema": [
@@ -57,16 +79,9 @@
             "required": true
           },
           {
-            "key": "library_id",
-            "label": "TV library ID",
-            "description": "Only episodes from this Silo library will be considered.",
-            "control": "ADMIN_FORM_CONTROL_TEXT",
-            "required": true
-          },
-          {
             "key": "media_root",
             "label": "Local media root",
-            "description": "Absolute path to the TV library folder as seen by Silo and this plugin.",
+            "description": "Absolute path containing the series folders ThemeMaker can process, as seen by Silo and this plugin.",
             "control": "ADMIN_FORM_CONTROL_TEXT",
             "placeholder": "/media/tv",
             "required": true

@@ -1,20 +1,23 @@
 # ThemeMaker for Silo
 
-ThemeMaker creates one `theme.mp3` per TV series from an episode intro that Silo has already marked. It uses the stored markers from the selected library and chooses a clip by median intro length among eligible episodes with intros between 5 and 180 seconds. FFmpeg extracts the audio and fades both ends.
+ThemeMaker creates one `theme.mp3` per TV series from an episode intro that Silo has already marked. Tick the libraries you want to process. ThemeMaker chooses a clip by median intro length among eligible episodes with intros between 5 and 180 seconds. FFmpeg extracts the audio and fades both ends.
 
 ## Install and configure
 
-Use a Silo build that supports the v2 admin catalog listing, local theme songs, plugin default schedules, and `stay_running`. Build the binary for the operating system and architecture where Silo runs. In **Admin > Integrations > Plugins > Catalog**, open **Install from a file** and upload your trusted binary. Open ThemeMaker on the **Installed** tab and save its settings. [Silo plugin upload](https://github.com/Silo-Server/silo-server/blob/main/web/src/components/admin/plugins/PluginSourcePanels.tsx) · [SDK compatibility](https://github.com/Silo-Server/silo-plugin-sdk/blob/main/docs/compatibility.md)
+Use a Silo build that supports the v2 admin catalog listing, local theme songs, plugin default schedules, `stay_running`, and plugin admin pages. Build the binary for the operating system and architecture where Silo runs. In **Admin > Integrations > Plugins > Catalog**, open **Install from a file** and upload your trusted binary. Open ThemeMaker on the **Installed** tab and save its settings. [Silo plugin upload](https://github.com/Silo-Server/silo-server/blob/main/web/src/components/admin/plugins/PluginSourcePanels.tsx) · [SDK compatibility](https://github.com/Silo-Server/silo-plugin-sdk/blob/main/docs/compatibility.md)
 
 | Setting | Value |
 | --- | --- |
 | `server_url` | Silo's base URL, reachable from the plugin process, such as `http://127.0.0.1:8090`. |
 | `api_key` | In **Admin > Access > API Keys**, create a dedicated key owned by an administrator with `admin:catalog:paths` and `catalog:read`. On a compatible build without those scopes, use an unscoped administrator key. |
-| `library_id` | The Silo ID of the TV library to process. |
-| `media_root` | Absolute library folder path as seen by Silo and the plugin, such as `/media/tv`. |
+| `media_root` | Absolute folder path containing the series folders you want to process, as seen by Silo and the plugin. For libraries under `/media/tv` and `/media/anime`, use `/media` to cover both. |
 | `ffmpeg_path` | Absolute path to FFmpeg with `libmp3lame` support. If blank, ThemeMaker checks `PATH` and then `/usr/lib/jellyfin-ffmpeg/ffmpeg`. |
 | `generation_enabled` | Off by default. Turn it on after reviewing a preview. |
-| `max_themes` | Maximum number of new themes written per Generate run. Defaults to `1`. |
+| `max_themes` | Maximum number of new themes written per Generate run across all selected libraries. Defaults to `1`. |
+
+After saving the connection settings, open **ThemeMaker Libraries** from ThemeMaker's actions menu. Tick the enabled TV or mixed libraries you want and select **Save selection**. The new selection applies on the next run. An empty selection pauses Preview and Generate.
+
+If you are upgrading from v0.1, open **ThemeMaker Libraries** before editing the connection settings. Your previous library appears checked if it is still available. Save the checklist to keep the selection separately from the connection settings.
 
 Preview needs read access to the library. Generation also needs a writable media mount and a filesystem that supports hard links for publishing completed files. ThemeMaker preserves existing themes, including series with a `theme-music` directory. It skips ambiguous series folders, symlinks, `.strm` files, and episodes without a usable intro.
 

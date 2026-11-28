@@ -38,13 +38,14 @@ func main() {
 		os.Exit(0)
 	}()
 	sdkruntime.ServeManifestWithOptions(manifestJSON, version,
-		sdkruntime.CapabilityServers{ScheduledTask: task}, sdkruntime.WithConfigure(task.configure))
+		sdkruntime.CapabilityServers{ScheduledTask: task, HttpRoutes: newLibraryPage(task)},
+		sdkruntime.WithConfigure(task.configure))
 }
 
 type settings struct {
 	serverURL         string
 	apiKey            string
-	libraryID         string
+	legacyLibraryID   string
 	mediaRoot         string
 	ffmpegPath        string
 	generationEnabled bool
@@ -60,7 +61,7 @@ func readSettings(entries []*pluginv1.ConfigEntry) (settings, error) {
 		fields := entry.GetValue().GetFields()
 		cfg.serverURL = strings.TrimSpace(fields["server_url"].GetStringValue())
 		cfg.apiKey = strings.TrimSpace(fields["api_key"].GetStringValue())
-		cfg.libraryID = strings.TrimSpace(fields["library_id"].GetStringValue())
+		cfg.legacyLibraryID = strings.TrimSpace(fields["library_id"].GetStringValue())
 		cfg.mediaRoot = strings.TrimSpace(fields["media_root"].GetStringValue())
 		cfg.ffmpegPath = strings.TrimSpace(fields["ffmpeg_path"].GetStringValue())
 		cfg.generationEnabled = fields["generation_enabled"].GetBoolValue()
@@ -91,6 +92,12 @@ func (t *themeTask) configure(_ context.Context, entries []*pluginv1.ConfigEntry
 	return nil
 }
 
+func (t *themeTask) configuredSettings() (settings, error) {
+	t.settingsMu.RLock()
+	defer t.settingsMu.RUnlock()
+	return t.settings, t.settingsErr
+}
+
 type taskOutcome struct {
 	output map[string]any
 	err    error
@@ -101,9 +108,7 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 	if mode != "preview" && mode != "generate" {
 		return nil, status.Error(codes.InvalidArgument, "unknown ThemeMaker task")
 	}
-	t.settingsMu.RLock()
-	cfg, err := t.settings, t.settingsErr
-	t.settingsMu.RUnlock()
+	cfg, err := t.configuredSettings()
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
@@ -111,19 +116,12 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 		log.Print("ThemeMaker Generate is disabled in plugin settings")
 		return taskResponse(map[string]any{"mode": mode, "status": "disabled"})
 	}
-	if cfg.serverURL == "" || cfg.apiKey == "" || cfg.libraryID == "" || !filepath.IsAbs(cfg.mediaRoot) {
-		return nil, status.Error(codes.FailedPrecondition, "configure the Silo URL, administrator API key, TV library ID, and absolute media root")
+	if cfg.serverURL == "" || cfg.apiKey == "" || !filepath.IsAbs(cfg.mediaRoot) {
+		return nil, status.Error(codes.FailedPrecondition, "configure the Silo URL, administrator API key, and absolute media root")
 	}
 	client, err := newSiloClient(cfg.serverURL, cfg.apiKey)
 	if err != nil {
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
-	}
-	var ffmpeg string
-	if mode == "generate" {
-		ffmpeg, err = resolveFFmpeg(cfg.ffmpegPath)
-		if err != nil {
-			return nil, status.Error(codes.FailedPrecondition, err.Error())
-		}
 	}
 	if !t.runMu.TryLock() {
 		return nil, status.Error(codes.AlreadyExists, "another ThemeMaker task is running")
@@ -133,7 +131,7 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 	done := make(chan taskOutcome, 1)
 	go func() {
 		defer cancel()
-		output, err := executeTask(jobCtx, client, cfg, mode, ffmpeg)
+		output, err := executeTask(jobCtx, client, runtimeSelectionStore(), cfg, mode)
 		if err != nil {
 			log.Printf("ThemeMaker %s stopped: %v", mode, err)
 		}
@@ -165,13 +163,28 @@ func taskMode(key string) string {
 	return key
 }
 
-func executeTask(ctx context.Context, client themeCatalog, cfg settings, mode, ffmpeg string) (map[string]any, error) {
+func executeTask(ctx context.Context, client themeCatalog, store librarySelectionStore, cfg settings, mode string) (map[string]any, error) {
+	ids, err := loadLibraryIDs(ctx, store, cfg.legacyLibraryID)
+	if err != nil {
+		return nil, status.Errorf(codes.Unavailable, "load ThemeMaker library selection: %v", err)
+	}
+	if len(ids) == 0 {
+		log.Print("ThemeMaker has no selected libraries. Open ThemeMaker Libraries to select which libraries to process")
+		return map[string]any{"mode": mode, "status": "no_libraries"}, nil
+	}
+	var ffmpeg string
+	if mode == "generate" {
+		ffmpeg, err = resolveFFmpeg(cfg.ffmpegPath)
+		if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+	}
 	root, err := os.OpenRoot(filepath.Clean(cfg.mediaRoot))
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "open media root: %v", err)
 	}
 	defer root.Close()
-	output, err := runThemes(ctx, client, cfg, root, mode, ffmpeg)
+	output, err := runThemes(ctx, client, ids, cfg.maxThemes, root, mode, ffmpeg)
 	if ctx.Err() != nil {
 		return nil, status.FromContextError(ctx.Err()).Err()
 	}
