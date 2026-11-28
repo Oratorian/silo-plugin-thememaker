@@ -47,7 +47,7 @@ func TestLibraryPagePreview(t *testing.T) {
 		Result: &previewSummary{
 			Planned: 1, Skipped: 1, TotalSeries: 3, DetailsOmitted: 1,
 			Details: []previewRow{
-				{Title: "Show <one>", LibraryID: "tv", Status: "planned", Source: "episode01.mkv", StartSeconds: 12.25, EndSeconds: 47.5},
+				{Title: "Show <one>", LibraryID: "tv", Status: "planned", Source: "episode01.mkv", SourcePath: "TV/Show/Season 01/episode01.mkv", StartSeconds: 12.25, EndSeconds: 47.5},
 				{Title: "Show two", Status: "skipped", Reason: "No intro marker"},
 			},
 		},
@@ -98,7 +98,7 @@ func TestLibraryPagePreview(t *testing.T) {
 	for _, want := range []string{
 		`href="/admin/plugins/oratorian.thememaker"`,
 		`<input type="hidden" name="theme" value="dark">`,
-		"Preview completed.", "Show &lt;one&gt;</strong> · TV &amp; More · planned", "episode01.mkv", "12.250 to 47.500 seconds",
+		"Preview completed.", "Show &lt;one&gt;</strong> · TV &amp; More · planned", "TV/Show/Season 01/episode01.mkv", "12.250 to 47.500 seconds",
 		"No intro marker", "This report omits details for 1 series.",
 	} {
 		if !strings.Contains(html, want) {

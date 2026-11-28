@@ -367,7 +367,7 @@ var librariesTemplate = template.Must(template.New("libraries").Parse(`<!doctype
             {{range .Details}}
             <li>
               <strong>{{.Title}}</strong>{{with index $.LibraryNames .LibraryID}} · {{.}}{{end}} · {{.Status}}
-              {{if .Source}}<p>{{.Source}} · {{printf "%.3f to %.3f seconds" .StartSeconds .EndSeconds}}</p>{{end}}
+              {{if .Source}}<p>{{or .SourcePath .Source}} · {{printf "%.3f to %.3f seconds" .StartSeconds .EndSeconds}}</p>{{end}}
               {{if .Reason}}<p>{{.Reason}}</p>{{end}}
             </li>
             {{end}}

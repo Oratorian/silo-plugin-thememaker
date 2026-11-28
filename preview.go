@@ -49,6 +49,7 @@ type previewRow struct {
 	Status       string  `json:"status"`
 	Reason       string  `json:"reason,omitempty"`
 	Source       string  `json:"source,omitempty"`
+	SourcePath   string  `json:"source_path,omitempty"`
 	StartSeconds float64 `json:"start_seconds,omitempty"`
 	EndSeconds   float64 `json:"end_seconds,omitempty"`
 }
@@ -178,6 +179,7 @@ func encodePreviewReport(report *previewReport) ([]byte, error) {
 			row.SeriesID = clipPreviewText(row.SeriesID, 256)
 			row.Reason = clipPreviewText(row.Reason, 1024)
 			row.Source = clipPreviewText(row.Source, 512)
+			row.SourcePath = clipPreviewText(row.SourcePath, 1024)
 		}
 	}
 	data, err := json.Marshal(report)

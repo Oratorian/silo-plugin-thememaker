@@ -69,6 +69,9 @@ func runThemes(ctx context.Context, client themeCatalog, libraryIDs []string, ma
 		if candidate := result.candidate; candidate != nil {
 			filename := filepath.Base(candidate.file.Path)
 			detail["source"] = filename
+			if relative, ok := localRelativePath(root.Name(), candidate.file.Path); ok {
+				detail["source_path"] = filepath.ToSlash(relative)
+			}
 			detail["start_seconds"] = candidate.intro.StartSeconds
 			detail["end_seconds"] = candidate.intro.EndSeconds
 			detail["output"] = themeName
