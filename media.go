@@ -10,26 +10,75 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const themeName = "theme.mp3"
 
-func openSeriesDirectory(root *os.Root, paths []string) (string, *os.Root, error) {
-	var directory string
+var seriesSubdirectory = regexp.MustCompile(`(?i)^(?:(?:season|staffel|stagione|sæson|temporada|kausi|säsong|seizoen|seasong|sezon|sezona|sezóna|sezonul|saison|시즌|シーズン|сезон)(?:[ ._-]*\d{1,4})?|s[ ._-]*\d{1,4}|specials?|extras?|(?:disc|disk|cd)[ ._-]*\d{1,3})$`)
+var seriesFolderSuffix = regexp.MustCompile(`(?i)(?:[ ._-]*[\[(](?:18|19|20|21)\d{2}[\])]|[ ._-]+(?:18|19|20|21)\d{2}|[ ._-]*[\[{(](?:tmdb|tvdb|imdb|anidb|tvmaze)[ ._:=\-]+[a-z0-9]+[\]})])$`)
+
+func openSeriesDirectory(root *os.Root, paths, episodePaths []string, seriesTitle string) (string, *os.Root, error) {
+	var hints []string
+	var unsafeDirectory bool
 	for _, path := range paths {
 		rel, ok := localRelativePath(root.Name(), path)
-		if !ok || rel == directory {
+		if !ok {
 			continue
 		}
-		if directory != "" {
+		path = filepath.Join(root.Name(), rel)
+		if episodePaths != nil && !slices.ContainsFunc(episodePaths, func(file string) bool {
+			_, inside := localRelativePath(path, file)
+			return inside
+		}) {
+			continue
+		}
+		if info, err := lstatLocal(root, rel); err != nil || !info.IsDir() {
+			unsafeDirectory = true
+			continue
+		}
+		hints = append(hints, rel)
+	}
+	if len(hints) == 0 {
+		if unsafeDirectory {
+			return "", nil, errors.New("series folder is unavailable or uses a symlink")
+		}
+		return "", nil, errors.New("no series folder inside the media root")
+	}
+	// A reported ancestor supplies the directory for its nested hints.
+	slices.SortFunc(hints, func(a, b string) int { return len(a) - len(b) })
+	var outermost []string
+	for _, hint := range hints {
+		if !slices.ContainsFunc(outermost, func(ancestor string) bool { return containsDirectory(ancestor, hint) }) {
+			outermost = append(outermost, hint)
+		}
+	}
+	titleKey := seriesTitleKey(seriesTitle)
+	var directory string
+	for _, hint := range outermost {
+		candidate := hint
+		parent := stripSeriesSubdirectories(hint, titleKey)
+		if parent != hint {
+			// Season-like names can also be real show titles. Move up only
+			// when the title or distinct season branches corroborate the parent.
+			if parent != "." && (folderMatchesSeriesTitle(parent, titleKey) || hasSeasonSibling(outermost, parent, hint, titleKey)) {
+				candidate = parent
+			} else if !slices.ContainsFunc(hints, func(other string) bool {
+				return len(other) > len(hint) && containsDirectory(hint, other)
+			}) {
+				return "", nil, errors.New("could not determine the series folder above its season folders")
+			}
+		}
+		switch {
+		case directory == "" || containsDirectory(candidate, directory):
+			directory = candidate
+		case !containsDirectory(directory, candidate):
 			return "", nil, errors.New("multiple series folders inside the media root")
 		}
-		directory = rel
-	}
-	if directory == "" {
-		return "", nil, errors.New("no series folder inside the media root")
 	}
 	if info, err := lstatLocal(root, directory); err != nil || !info.IsDir() {
 		return "", nil, errors.New("series folder is unavailable or uses a symlink")
@@ -39,6 +88,65 @@ func openSeriesDirectory(root *os.Root, paths []string) (string, *os.Root, error
 		return "", nil, fmt.Errorf("open series folder: %w", err)
 	}
 	return filepath.Join(root.Name(), directory), series, nil
+}
+
+func containsDirectory(base, path string) bool {
+	rel, err := filepath.Rel(base, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+func stripSeriesSubdirectories(path, titleKey string) string {
+	for seriesSubdirectory.MatchString(strings.TrimSpace(filepath.Base(path))) && !folderMatchesSeriesTitle(path, titleKey) {
+		path = filepath.Dir(path)
+	}
+	return path
+}
+
+func hasSeasonSibling(hints []string, parent, path, titleKey string) bool {
+	rel, _ := filepath.Rel(parent, path)
+	branch, _, _ := strings.Cut(rel, string(filepath.Separator))
+	var found bool
+	for _, hint := range hints {
+		if folderMatchesSeriesTitle(hint, titleKey) && containsDirectory(parent, hint) {
+			return false
+		}
+		otherParent := stripSeriesSubdirectories(hint, titleKey)
+		if relative, err := filepath.Rel(parent, otherParent); err != nil || relative != "." {
+			continue
+		}
+		other, _ := filepath.Rel(parent, hint)
+		otherBranch, _, _ := strings.Cut(other, string(filepath.Separator))
+		if otherBranch != "." && !strings.EqualFold(branch, otherBranch) {
+			found = true
+		}
+	}
+	return found
+}
+
+func folderMatchesSeriesTitle(path, titleKey string) bool {
+	if titleKey == "" {
+		return false
+	}
+	name := strings.TrimSpace(filepath.Base(path))
+	for {
+		if seriesTitleKey(name) == titleKey {
+			return true
+		}
+		withoutSuffix := seriesFolderSuffix.ReplaceAllString(name, "")
+		if withoutSuffix == name {
+			return false
+		}
+		name = withoutSuffix
+	}
+}
+
+func seriesTitleKey(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return unicode.ToLower(r)
+		}
+		return -1
+	}, name)
 }
 
 func localRelativePath(base, path string) (string, bool) {

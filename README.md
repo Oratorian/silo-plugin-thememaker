@@ -1,6 +1,6 @@
 # ThemeMaker for Silo
 
-ThemeMaker creates one `theme.mp3` per TV series from an episode intro that Silo has already marked. Tick the libraries you want to process. ThemeMaker chooses a clip by median intro length among eligible episodes with intros between 5 and 180 seconds. FFmpeg extracts the audio and fades both ends.
+ThemeMaker creates one `theme.mp3` in each TV series folder from an episode intro that Silo has already marked. Tick the libraries you want to process. Episodes can be in season, disc, or other subfolders under the series. ThemeMaker uses the median intro length from up to seven eligible episodes, looking through seasons for intros between 5 and 180 seconds. FFmpeg extracts the audio and fades both ends.
 
 ## Install and configure
 
@@ -24,6 +24,8 @@ Preview needs read access to the library. Generation also needs a writable media
 ## Run and play themes
 
 Select **Run Preview** in **ThemeMaker Libraries and Preview**. The page shows the latest report with the proposed episodes, intro timestamps, skip reasons, and errors. Use **Refresh results** while a run is in progress. Preview runs started from **Admin > Server > Scheduled Tasks** also update the report there.
+
+ThemeMaker paces its catalog reads. If Silo returns HTTP 429, ThemeMaker honors `Retry-After` and retries. If the rate limit persists, Preview shows the results collected before the run stopped.
 
 After reviewing the preview, enable generation in the plugin settings and run **ThemeMaker Generate** from **Scheduled Tasks**.
 

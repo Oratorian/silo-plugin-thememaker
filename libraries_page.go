@@ -350,9 +350,10 @@ var librariesTemplate = template.Must(template.New("libraries").Parse(`<!doctype
       {{with .Preview}}
         {{if eq .Status "running"}}<p>Preview is running.</p>
         {{else if eq .Status "no_libraries"}}<p>Choose and save at least one library before running Preview.</p>
-        {{else if eq .Status "failed"}}<p>Preview failed. {{.Error}}</p>
+        {{else if eq .Status "failed"}}<p>Preview stopped before finishing. {{.Error}}</p>
         {{else if eq .Status "completed"}}<p>Preview completed.</p>{{end}}
         {{if not .StartedAt.IsZero}}<p>Started <time datetime="{{.StartedAt.UTC.Format "2006-01-02T15:04:05Z"}}">{{.StartedAt.UTC.Format "2006-01-02 15:04:05 UTC"}}</time>.</p>{{end}}
+        {{if and (eq .Status "failed") .Result}}<p>Processed {{.Result.ProcessedSeries}} of {{.Result.TotalSeries}} series.</p>{{end}}
         {{with .Result}}
           <dl class="counts">
             <div><dt>Series</dt><dd>{{.TotalSeries}}</dd></div>

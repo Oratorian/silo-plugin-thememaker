@@ -60,11 +60,14 @@ func TestSiloClientUsesStoredIntroFromSelectedLibrary(t *testing.T) {
 			case "series":
 				body = `{"items":[{"content_id":"series:one","type":"series","title":"Show","library_ids":["3"]}],"page":{"has_more":false}}`
 			case "episode":
+				if query.Get("include_file_paths") != "true" {
+					t.Error("episode listing should request paths in bulk")
+				}
 				switch query.Get("cursor") {
 				case "":
 					body = `{"items":[],"page":{"has_more":true,"next_cursor":"opaque+word="}}`
 				case "opaque+word=":
-					body = `{"items":[{"content_id":"episode:one","type":"episode","series_id":"series:one","season_number":1,"episode_number":2,"library_ids":["3","4"],"versions":[{"file_id":"1","library_id":"3"},{"file_id":"2","library_id":"4"}]}],"page":{"has_more":false}}`
+					body = `{"items":[{"content_id":"episode:outside","type":"episode","series_id":"series:one","season_number":1,"episode_number":1,"library_ids":["3"],"versions":[{"file_id":"0","library_id":"3","file_path":"/other/Show/Episode.mkv"}]},{"content_id":"episode:one","type":"episode","series_id":"series:one","season_number":1,"episode_number":2,"library_ids":["3","4"],"versions":[{"file_id":"1","library_id":"3","file_path":"/media/Show/Season 01/Episode.mkv"},{"file_id":"2","library_id":"4","file_path":"/media/Other/Episode.mkv"}]}],"page":{"has_more":false}}`
 				}
 			}
 		case "/api/v2/catalog/items/series:one":
@@ -76,7 +79,7 @@ func TestSiloClientUsesStoredIntroFromSelectedLibrary(t *testing.T) {
 			if r.Header.Get("X-Profile-Id") != "owner" {
 				t.Error("version details should use the primary profile")
 			}
-			body = `{"items":[{"file_id":"2","file_path":"/media/Other/Episode.mkv","duration":100,"intro":{"start":2,"end":50}},{"file_id":"1","file_path":"/media/Show/Episode.mkv","duration":90,"intro":{"start":0,"end":20.5}}]}`
+			body = `{"items":[{"file_id":"2","file_path":"/media/Other/Episode.mkv","duration":100,"intro":{"start":2,"end":50}},{"file_id":"1","file_path":"/media/Show/Season 01/Episode.mkv","duration":90,"intro":{"start":0,"end":20.5}}]}`
 		}
 		if body == "" {
 			t.Errorf("unexpected API request %s", r.URL)
@@ -99,15 +102,64 @@ func TestSiloClientUsesStoredIntroFromSelectedLibrary(t *testing.T) {
 	if err != nil || len(dirs) != 1 || dirs[0] != "/media/Show" {
 		t.Fatalf("directories = %v, err = %v", dirs, err)
 	}
-	files, err := client.listEpisodeFiles(t.Context(), "3", series[0].ID)
+	paths, err := client.episodePaths(t.Context(), "3", series[0].ID)
+	if err != nil || !slices.Equal(paths, []string{"/other/Show/Episode.mkv", "/media/Show/Season 01/Episode.mkv"}) {
+		t.Fatalf("selected library episode paths = %v, err = %v", paths, err)
+	}
+	var files []episodeFile
+	err = client.visitEpisodeFiles(t.Context(), "3", series[0].ID, func(path string) bool {
+		return path == "/media/Show/Season 01/Episode.mkv"
+	}, func(versions []episodeFile) bool {
+		files = append(files, versions...)
+		return true
+	})
 	if err != nil || len(files) != 1 {
 		t.Fatalf("files = %+v, err = %v", files, err)
 	}
 	file := files[0]
-	if file.ID != "1" || file.Path != "/media/Show/Episode.mkv" || file.DurationSeconds != 90 || file.SeasonNumber != 1 || file.EpisodeNumber != 2 {
+	if file.ID != "1" || file.Path != "/media/Show/Season 01/Episode.mkv" || file.DurationSeconds != 90 || file.SeasonNumber != 1 || file.EpisodeNumber != 2 {
 		t.Fatalf("unexpected selected library file %+v", file)
 	}
 	if file.Intro == nil || file.Intro.StartSeconds != 0 || file.Intro.EndSeconds != 20.5 {
 		t.Fatalf("unexpected intro %+v", file.Intro)
+	}
+}
+
+func TestSiloClientFallsBackWhenBulkPathsAreUnavailable(t *testing.T) {
+	var includePaths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/admin/catalog/items":
+			includePaths = append(includePaths, r.URL.Query().Get("include_file_paths"))
+			if r.URL.Query().Has("include_file_paths") {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			_, _ = io.WriteString(w, `{"items":[{"content_id":"episode:one","type":"episode","series_id":"series:one","library_ids":["3"],"versions":[{"file_id":"1","library_id":"3"}]}],"page":{"has_more":false}}`)
+		case "/api/v2/profiles":
+			_, _ = io.WriteString(w, `{"items":[{"id":"owner","is_primary":true}]}`)
+		case "/api/v2/catalog/items/episode:one/versions":
+			_, _ = io.WriteString(w, `{"items":[{"file_id":"1","file_path":"/media/Show/Season 01/Episode.mkv","duration":90,"intro":{"start":0,"end":20.5}}]}`)
+		default:
+			t.Errorf("unexpected API request %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := newSiloClient(server.URL, "sa_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths, err := client.episodePaths(t.Context(), "3", "series:one")
+	if err != nil || paths != nil || !slices.Equal(includePaths, []string{"true", ""}) {
+		t.Fatalf("expected older catalog fallback, got paths = %v, queries = %v, err = %v", paths, includePaths, err)
+	}
+	var files []episodeFile
+	err = client.visitEpisodeFiles(t.Context(), "3", "series:one", func(string) bool { return false }, func(versions []episodeFile) bool {
+		files = append(files, versions...)
+		return false
+	})
+	if err != nil || len(files) != 1 || files[0].Intro == nil {
+		t.Fatalf("stored intro unavailable after fallback: files = %v, err = %v", files, err)
 	}
 }

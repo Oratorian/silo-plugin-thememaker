@@ -14,7 +14,8 @@ import (
 type themeCatalog interface {
 	listSeries(ctx context.Context, libraryID string) ([]catalogSeries, error)
 	seriesDirectories(ctx context.Context, libraryID, seriesID string) ([]string, error)
-	listEpisodeFiles(ctx context.Context, libraryID, seriesID string) ([]episodeFile, error)
+	episodePaths(ctx context.Context, libraryID, seriesID string) ([]string, error)
+	visitEpisodeFiles(ctx context.Context, libraryID, seriesID string, usePath func(string) bool, visit func([]episodeFile) bool) error
 }
 
 type themeCandidate struct {
@@ -23,9 +24,10 @@ type themeCandidate struct {
 }
 
 type seriesResult struct {
-	status    string
-	reason    string
-	candidate *themeCandidate
+	status     string
+	reason     string
+	candidate  *themeCandidate
+	requestErr error
 }
 
 func runThemes(ctx context.Context, client themeCatalog, libraryIDs []string, maxThemes int, root *os.Root, mode, ffmpeg string) (map[string]any, error) {
@@ -46,9 +48,11 @@ func runThemes(ctx context.Context, client themeCatalog, libraryIDs []string, ma
 	counts := map[string]int{"planned": 0, "generated": 0, "existing": 0, "skipped": 0, "failed": 0}
 	details := []any{}
 	limitReached := false
+	var runErr error
 	for _, entry := range series {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			runErr = err
+			break
 		}
 		if mode == "generate" && counts["generated"] >= maxThemes {
 			limitReached = true
@@ -74,8 +78,17 @@ func runThemes(ctx context.Context, client themeCatalog, libraryIDs []string, ma
 		if len(details) < 100 {
 			details = append(details, detail)
 		}
+		var rateLimit *siloRateLimitError
+		if errors.As(result.requestErr, &rateLimit) {
+			runErr = result.requestErr
+			break
+		}
 	}
 	processed := counts["planned"] + counts["generated"] + counts["existing"] + counts["skipped"] + counts["failed"]
+	var rateLimit *siloRateLimitError
+	if errors.As(runErr, &rateLimit) {
+		runErr = fmt.Errorf("Silo kept rate-limiting ThemeMaker after %d of %d series. %w", processed, len(series), runErr)
+	}
 	log.Printf("ThemeMaker %s finished: %d planned, %d generated, %d existing, %d skipped, %d failed",
 		mode, counts["planned"], counts["generated"], counts["existing"], counts["skipped"], counts["failed"])
 	output := map[string]any{
@@ -85,15 +98,19 @@ func runThemes(ctx context.Context, client themeCatalog, libraryIDs []string, ma
 	for key, count := range counts {
 		output[key] = count
 	}
-	return output, nil
+	return output, runErr
 }
 
 func processSeries(ctx context.Context, client themeCatalog, libraryID string, root *os.Root, show catalogSeries, ffmpeg string) seriesResult {
 	paths, err := client.seriesDirectories(ctx, libraryID, show.ID)
 	if err != nil {
-		return seriesResult{status: "failed", reason: err.Error()}
+		return catalogFailure(err)
 	}
-	path, series, err := openSeriesDirectory(root, paths)
+	episodePaths, err := client.episodePaths(ctx, libraryID, show.ID)
+	if err != nil {
+		return catalogFailure(err)
+	}
+	path, series, err := openSeriesDirectory(root, paths, episodePaths, show.Title)
 	if err != nil {
 		return seriesResult{status: "skipped", reason: err.Error()}
 	}
@@ -103,11 +120,10 @@ func processSeries(ctx context.Context, client themeCatalog, libraryID string, r
 	} else if exists {
 		return seriesResult{status: "existing", reason: "a local theme already exists"}
 	}
-	files, err := client.listEpisodeFiles(ctx, libraryID, show.ID)
+	candidate, err := pickIntro(ctx, client, libraryID, show.ID, path, series)
 	if err != nil {
-		return seriesResult{status: "failed", reason: err.Error()}
+		return catalogFailure(err)
 	}
-	candidate := pickIntro(files, path, series)
 	if candidate == nil {
 		return seriesResult{status: "skipped", reason: "no supported local episode with a usable intro marker"}
 	}
@@ -122,34 +138,44 @@ func processSeries(ctx context.Context, client themeCatalog, libraryID string, r
 	return seriesResult{status: "generated", candidate: candidate}
 }
 
-func pickIntro(files []episodeFile, directory string, series *os.Root) *themeCandidate {
+func catalogFailure(err error) seriesResult {
+	return seriesResult{status: "failed", reason: err.Error(), requestErr: err}
+}
+
+const introSampleSize = 7
+
+func pickIntro(ctx context.Context, client themeCatalog, libraryID, seriesID, directory string, series *os.Root) (*themeCandidate, error) {
 	var candidates []themeCandidate
-	seen := make(map[[2]int]bool)
-	// Catalog versions arrive in a deterministic order. Give each episode one vote.
-	for _, file := range files {
-		key := [2]int{file.SeasonNumber, file.EpisodeNumber}
-		if (file.EpisodeNumber > 0 && seen[key]) || !validIntro(file) || !supportedEpisodePath(file.Path) {
-			continue
+	usePath := func(path string) bool {
+		if !supportedEpisodePath(path) {
+			return false
 		}
-		path, ok := localRelativePath(directory, file.Path)
+		relative, ok := localRelativePath(directory, path)
 		if !ok {
-			continue
+			return false
 		}
-		if info, err := lstatLocal(series, path); err != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		seen[key] = true
-		candidates = append(candidates, themeCandidate{file: file, intro: *file.Intro})
+		info, err := lstatLocal(series, relative)
+		return err == nil && info.Mode().IsRegular()
 	}
-	if len(candidates) == 0 {
-		return nil
+	// Use one version per episode and stop once there are enough valid clips for the median.
+	err := client.visitEpisodeFiles(ctx, libraryID, seriesID, usePath, func(files []episodeFile) bool {
+		for _, file := range files {
+			if validIntro(file) && usePath(file.Path) {
+				candidates = append(candidates, themeCandidate{file: file, intro: *file.Intro})
+				break
+			}
+		}
+		return len(candidates) < introSampleSize
+	})
+	if err != nil || len(candidates) == 0 {
+		return nil, err
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a := candidates[i].intro
 		b := candidates[j].intro
 		return a.EndSeconds-a.StartSeconds < b.EndSeconds-b.StartSeconds
 	})
-	return &candidates[(len(candidates)-1)/2]
+	return &candidates[(len(candidates)-1)/2], nil
 }
 
 func validIntro(file episodeFile) bool {

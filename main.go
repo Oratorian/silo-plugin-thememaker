@@ -229,10 +229,14 @@ func executeTask(ctx context.Context, client themeCatalog, store librarySelectio
 	defer root.Close()
 	output, err := runThemes(ctx, client, ids, cfg.maxThemes, root, mode, ffmpeg)
 	if ctx.Err() != nil {
-		return nil, status.FromContextError(ctx.Err()).Err()
+		return output, status.FromContextError(ctx.Err()).Err()
+	}
+	var rateLimit *siloRateLimitError
+	if errors.As(err, &rateLimit) {
+		return output, status.Error(codes.ResourceExhausted, err.Error())
 	}
 	if err != nil {
-		return nil, status.Error(codes.Internal, err.Error())
+		return output, status.Error(codes.Internal, err.Error())
 	}
 	return output, nil
 }

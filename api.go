@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,11 +23,13 @@ const (
 // A client belongs to one task run. Its cached episode index and profile are
 // reused by that run's sequential series processing.
 type siloClient struct {
-	baseURL      string
-	apiKey       string
-	httpClient   *http.Client
-	profileID    string
-	episodeIndex map[string]map[string][]adminCatalogItem
+	baseURL                  string
+	apiKey                   string
+	httpClient               *http.Client
+	rateLimiter              siloRequestLimiter
+	profileID                string
+	episodeIndex             map[string]map[string][]adminCatalogItem
+	bulkFilePathsUnavailable bool
 }
 
 type catalogSeries struct {
@@ -47,6 +51,17 @@ type episodeFile struct {
 	Intro           *introMarker
 }
 
+type siloHTTPStatusError struct {
+	code int
+}
+
+func (err *siloHTTPStatusError) Error() string {
+	if err.code == http.StatusUnauthorized || err.code == http.StatusForbidden {
+		return fmt.Sprintf("Silo returned HTTP %d. Verify the administrator API key and its scopes", err.code)
+	}
+	return fmt.Sprintf("Silo returned HTTP %d", err.code)
+}
+
 type introMarker struct {
 	StartSeconds float64 `json:"start"`
 	EndSeconds   float64 `json:"end"`
@@ -63,6 +78,7 @@ type adminCatalogItem struct {
 	Versions      []struct {
 		ID        string `json:"file_id"`
 		LibraryID string `json:"library_id"`
+		Path      string `json:"file_path"`
 	} `json:"versions"`
 }
 
@@ -120,7 +136,7 @@ func (c *siloClient) listThemeLibraries(ctx context.Context) ([]themeLibrary, er
 
 func (c *siloClient) listSeries(ctx context.Context, libraryID string) ([]catalogSeries, error) {
 	var series []catalogSeries
-	err := c.visitAdminCatalog(ctx, libraryID, "series", func(item adminCatalogItem) {
+	err := c.visitAdminCatalog(ctx, libraryID, "series", false, func(item adminCatalogItem) {
 		series = append(series, catalogSeries{ID: item.ID, Title: item.Title})
 	})
 	return series, err
@@ -147,23 +163,42 @@ func (c *siloClient) seriesDirectories(ctx context.Context, libraryID, seriesID 
 	return item.Directories, nil
 }
 
-func (c *siloClient) listEpisodeFiles(ctx context.Context, libraryID, seriesID string) ([]episodeFile, error) {
+func (c *siloClient) episodePaths(ctx context.Context, libraryID, seriesID string) ([]string, error) {
 	episodes, err := c.libraryEpisodes(ctx, libraryID)
-	if err != nil || len(episodes[seriesID]) == 0 {
-		return nil, err
-	}
-	profile, err := c.primaryProfile(ctx)
 	if err != nil {
 		return nil, err
 	}
+	var paths []string
+	for _, episode := range episodes[seriesID] {
+		for _, version := range episode.Versions {
+			if version.LibraryID == libraryID && version.ID != "" {
+				if version.Path == "" {
+					// Use paths for folder ownership only when the listing covers every version.
+					return nil, nil
+				}
+				paths = append(paths, version.Path)
+			}
+		}
+	}
+	return paths, nil
+}
+
+func (c *siloClient) visitEpisodeFiles(ctx context.Context, libraryID, seriesID string, usePath func(string) bool, visit func([]episodeFile) bool) error {
+	episodes, err := c.libraryEpisodes(ctx, libraryID)
+	if err != nil || len(episodes[seriesID]) == 0 {
+		return err
+	}
+	profile, err := c.primaryProfile(ctx)
+	if err != nil {
+		return err
+	}
 	query := url.Values{"library_id": {libraryID}}
-	var files []episodeFile
 	for _, episode := range episodes[seriesID] {
 		allowedIDs := make(map[string]bool)
 		for _, version := range episode.Versions {
 			// The admin catalog lists versions from all enabled libraries even
 			// when the item listing is filtered by library_id.
-			if version.LibraryID == libraryID && version.ID != "" {
+			if version.LibraryID == libraryID && version.ID != "" && (version.Path == "" || usePath(version.Path)) {
 				allowedIDs[version.ID] = true
 			}
 		}
@@ -182,22 +217,26 @@ func (c *siloClient) listEpisodeFiles(ctx context.Context, libraryID, seriesID s
 		// lookup, which can contact online providers and populate markers.
 		path := "/catalog/items/" + url.PathEscape(episode.ID) + "/versions"
 		if err := c.get(ctx, path, query, profile, &result); err != nil {
-			return nil, fmt.Errorf("read versions of episode %q: %w", episode.ID, err)
+			return fmt.Errorf("read versions of episode %q: %w", episode.ID, err)
 		}
+		var files []episodeFile
 		for _, version := range result.Items {
 			if !allowedIDs[version.ID] {
 				continue
 			}
 			if version.Path == "" {
-				return nil, fmt.Errorf("Silo omitted the path for file %q. Verify the API key belongs to an administrator", version.ID)
+				return fmt.Errorf("Silo omitted the path for file %q. Verify the API key belongs to an administrator", version.ID)
 			}
 			files = append(files, episodeFile{
 				ID: version.ID, Path: version.Path, DurationSeconds: version.Duration,
 				SeasonNumber: episode.SeasonNumber, EpisodeNumber: episode.EpisodeNumber, Intro: version.Intro,
 			})
 		}
+		if !visit(files) {
+			break
+		}
 	}
-	return files, nil
+	return nil
 }
 
 func (c *siloClient) libraryEpisodes(ctx context.Context, libraryID string) (map[string][]adminCatalogItem, error) {
@@ -205,23 +244,44 @@ func (c *siloClient) libraryEpisodes(ctx context.Context, libraryID string) (map
 		return episodes, nil
 	}
 	episodes := make(map[string][]adminCatalogItem)
-	err := c.visitAdminCatalog(ctx, libraryID, "episode", func(item adminCatalogItem) {
+	collect := func(item adminCatalogItem) {
 		if item.SeriesID != "" {
 			episodes[item.SeriesID] = append(episodes[item.SeriesID], item)
 		}
-	})
+	}
+	err := c.visitAdminCatalog(ctx, libraryID, "episode", !c.bulkFilePathsUnavailable, collect)
+	var status *siloHTTPStatusError
+	if !c.bulkFilePathsUnavailable && errors.As(err, &status) &&
+		(status.code == http.StatusBadRequest || status.code == http.StatusForbidden || status.code == http.StatusUnprocessableEntity) {
+		// Older Silo releases and keys under narrower scopes can still use version reads.
+		c.bulkFilePathsUnavailable = true
+		clear(episodes)
+		err = c.visitAdminCatalog(ctx, libraryID, "episode", false, collect)
+	}
 	if err != nil {
 		return nil, err
+	}
+	for _, seriesEpisodes := range episodes {
+		// Consider episodes from different seasons before taking a second episode from one season.
+		slices.SortStableFunc(seriesEpisodes, func(a, b adminCatalogItem) int {
+			if n := cmp.Compare(a.EpisodeNumber, b.EpisodeNumber); n != 0 {
+				return n
+			}
+			return cmp.Compare(a.SeasonNumber, b.SeasonNumber)
+		})
 	}
 	c.episodeIndex[libraryID] = episodes
 	return episodes, nil
 }
 
-func (c *siloClient) visitAdminCatalog(ctx context.Context, libraryID, itemType string, visit func(adminCatalogItem)) error {
+func (c *siloClient) visitAdminCatalog(ctx context.Context, libraryID, itemType string, includePaths bool, visit func(adminCatalogItem)) error {
 	if libraryID == "" {
 		return fmt.Errorf("a Silo library ID is required")
 	}
 	query := url.Values{"type": {itemType}, "library_id": {libraryID}, "limit": {"200"}}
+	if includePaths {
+		query.Set("include_file_paths", "true")
+	}
 	seenCursors := make(map[string]bool)
 	for {
 		var result struct {
@@ -290,16 +350,15 @@ func (c *siloClient) get(ctx context.Context, path string, query url.Values, pro
 	if profileID != "" {
 		request.Header.Set("X-Profile-Id", profileID)
 	}
-	response, err := c.httpClient.Do(request)
+	response, err := c.rateLimiter.do(ctx, func() (*http.Response, error) {
+		return c.httpClient.Do(request.Clone(ctx))
+	})
 	if err != nil {
 		return fmt.Errorf("request Silo: %w", err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
-			return fmt.Errorf("Silo returned HTTP %d. Verify the administrator API key and its scopes", response.StatusCode)
-		}
-		return fmt.Errorf("Silo returned HTTP %d", response.StatusCode)
+		return &siloHTTPStatusError{code: response.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, maxSiloAPIResponse+1))
 	if err != nil {

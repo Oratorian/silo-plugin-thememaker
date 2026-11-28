@@ -32,13 +32,14 @@ type previewReport struct {
 }
 
 type previewSummary struct {
-	Planned        int          `json:"planned"`
-	Existing       int          `json:"existing"`
-	Skipped        int          `json:"skipped"`
-	Failed         int          `json:"failed"`
-	TotalSeries    int          `json:"total_series"`
-	DetailsOmitted int          `json:"details_omitted"`
-	Details        []previewRow `json:"details"`
+	Planned         int          `json:"planned"`
+	Existing        int          `json:"existing"`
+	Skipped         int          `json:"skipped"`
+	Failed          int          `json:"failed"`
+	TotalSeries     int          `json:"total_series"`
+	ProcessedSeries int          `json:"processed_series"`
+	DetailsOmitted  int          `json:"details_omitted"`
+	Details         []previewRow `json:"details"`
 }
 
 type previewRow struct {
@@ -99,6 +100,9 @@ func completePreview(ctx context.Context, store previewStateStore, report *previ
 	case output["status"] == "no_libraries":
 		result.Status = "no_libraries"
 	default:
+		result.Status = "completed"
+	}
+	if output != nil && (result.Status == "completed" || output["total_series"] != nil) {
 		data, err := json.Marshal(output)
 		if err != nil {
 			return fmt.Errorf("encode Preview results: %w", err)
@@ -107,7 +111,6 @@ func completePreview(ctx context.Context, store previewStateStore, report *previ
 		if err := json.Unmarshal(data, &summary); err != nil {
 			return fmt.Errorf("read Preview results: %w", err)
 		}
-		result.Status = "completed"
 		result.Result = &summary
 	}
 	data, err := encodePreviewReport(&result)
