@@ -192,3 +192,106 @@ func TestLibraryPage(t *testing.T) {
 		t.Fatal("explicitly clearing the selection should override the migrated library")
 	}
 }
+
+func TestLibraryPageSearchAndConfirmThemeRefresh(t *testing.T) {
+	state := &pickerStateStore{values: map[string][]byte{librarySelectionKey: []byte(`["anime"]`)}}
+	page := newLibraryPage(&themeTask{})
+	page.host = func() librarySelectionStore { return state }
+	page.listLibraries = func(context.Context) ([]themeLibrary, error) {
+		return []themeLibrary{{ID: "anime", Name: "Anime"}, {ID: "tv", Name: "TV"}}, nil
+	}
+	page.formKey = func() []byte { return []byte("refresh-test-key") }
+	searches, starts := 0, 0
+	page.findRefreshChoices = func(_ context.Context, store librarySelectionStore, libraryID, query string) ([]refreshChoice, bool, error) {
+		searches++
+		if store != state || libraryID != "anime" || query != "season" {
+			t.Fatalf("unexpected refresh search for library %q and query %q", libraryID, query)
+		}
+		return []refreshChoice{{LibraryID: "anime", SeriesID: "series-123", Title: "Season & <One>"}}, true, nil
+	}
+	page.startRefresh = func(_ context.Context, store librarySelectionStore, libraryID, seriesID string) error {
+		starts++
+		if store != state || libraryID != "anime" || seriesID != "series-123" {
+			t.Fatalf("unexpected refresh of library %q and series %q", libraryID, seriesID)
+		}
+		return nil
+	}
+	call := func(method, role string, form url.Values, values map[string]any, wantStatus int) *pluginv1.HandleHTTPResponse {
+		t.Helper()
+		query, err := structpb.NewStruct(values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := page.Handle(t.Context(), &pluginv1.HandleHTTPRequest{
+			Method: method,
+			Path:   librariesRoute,
+			Headers: map[string]string{
+				"Content-Type": "application/x-www-form-urlencoded", "X-Silo-User-Id": "3",
+				"X-Silo-User-Role": role, "X-Silo-Theme": "dark",
+			},
+			Query: query,
+			Body:  []byte(form.Encode()),
+		})
+		if err != nil || int(response.GetStatusCode()) != wantStatus {
+			t.Fatalf("%s /libraries: status %d, error %v, want %d", method, response.GetStatusCode(), err, wantStatus)
+		}
+		return response
+	}
+	call(http.MethodGet, "admin", nil, map[string]any{"refresh_library": "tv", "refresh_query": "season"}, http.StatusOK)
+	if searches != 0 {
+		t.Fatal("refresh search should ignore libraries outside the saved selection")
+	}
+	response := call(http.MethodGet, "admin", nil, map[string]any{"refresh_library": "anime", "refresh_query": " season "}, http.StatusOK)
+	html := string(response.GetBody())
+	for _, want := range []string{
+		`<option value="anime" selected>Anime</option>`, `name="refresh_query" value="season"`,
+		`name="series_id" value="series-123"`, `name="confirm_refresh" value="1" required`,
+		"Season &amp; &lt;One&gt;", "Enter a more specific title to narrow the results.",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("refresh search is missing %q", want)
+		}
+	}
+	if strings.Contains(html, `<option value="tv"`) {
+		t.Error("refresh selector should show only saved libraries")
+	}
+	match := regexp.MustCompile(`name="form_token" value="([^"]+)"`).FindStringSubmatch(html)
+	if len(match) != 2 || searches != 1 {
+		t.Fatal("refresh search is missing its form token or used the catalog unexpectedly")
+	}
+	form := url.Values{"action": {"refresh_theme"}, "library_id": {"anime"}, "series_id": {"series-123"}, "confirm_refresh": {"1"}}
+	call(http.MethodPost, "admin", form, nil, http.StatusForbidden)
+	form.Set("form_token", match[1])
+	call(http.MethodPost, "user", form, nil, http.StatusForbidden)
+	form.Del("confirm_refresh")
+	call(http.MethodPost, "admin", form, nil, http.StatusBadRequest)
+	if starts != 0 {
+		t.Fatal("an unconfirmed or unauthorized request started a theme refresh")
+	}
+	form.Set("confirm_refresh", "1")
+	response = call(http.MethodPost, "admin", form, nil, http.StatusSeeOther)
+	if got := response.GetHeaders()["Location"]; got != "?theme=dark&theme_refresh=started#refresh" || starts != 1 || state.writes != 0 {
+		t.Fatalf("unexpected refresh redirect %q, starts %d, library selection writes %d", got, starts, state.writes)
+	}
+}
+
+func TestLibraryPageShowsLatestThemeRefresh(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{
+		{"running", "Theme refresh is running."},
+		{"completed", "Theme refreshed. The previous MP3 is saved in the series folder"},
+		{"failed", "Theme refresh failed. Series &lt;missing&gt;."},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			response, err := renderLibraryPage(http.StatusOK, libraryPageData{
+				ThemeRefresh: &refreshReport{Title: "Season & One", Status: tc.status, Error: "Series <missing>."},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			html := string(response.GetBody())
+			if !strings.Contains(html, tc.want) || !strings.Contains(html, "Season &amp; One") {
+				t.Errorf("refresh report is missing %q or the escaped title", tc.want)
+			}
+		})
+	}
+}

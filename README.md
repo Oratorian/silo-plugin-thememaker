@@ -29,6 +29,8 @@ ThemeMaker paces its catalog reads. If Silo returns HTTP 429, ThemeMaker honors 
 
 After reviewing the preview, enable generation in the plugin settings and run **ThemeMaker Generate** from **Scheduled Tasks**.
 
+To replace an existing `theme.mp3`, open **Refresh a theme** in **ThemeMaker Libraries and Preview**. Choose a saved library, search for the series title, then confirm **Refresh theme** on that series. This manual action is available with scheduled generation disabled. ThemeMaker stores the previous MP3 in the series folder as `.thememaker-previous-*.mp3.bak`. Use **Check refresh status** to see the result.
+
 Preview defaults to startup. Generate defaults to 03:19 in the Silo process time zone. Clear a task's triggers in Silo to keep it available through **Run Now** alone. Jobs still running after four seconds continue in the plugin process for up to 30 minutes. [Silo task schedules](https://github.com/Silo-Server/silo-server/blob/main/docs/admin-tasks-api.md)
 
 Silo discovers the saved audio through library monitoring or a scan. If the theme does not appear after generation, scan the library. Turn on **Theme music** in the web profile's title page settings to hear it. [Silo theme audio](https://github.com/Silo-Server/silo-server/blob/main/docs/catalog-api.md#local-theme-songs)

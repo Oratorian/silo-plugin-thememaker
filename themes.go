@@ -105,11 +105,7 @@ func runThemes(ctx context.Context, client themeCatalog, libraryIDs []string, ma
 }
 
 func processSeries(ctx context.Context, client themeCatalog, libraryID string, root *os.Root, show catalogSeries, ffmpeg string) seriesResult {
-	paths, err := client.seriesDirectories(ctx, libraryID, show.ID)
-	if err != nil {
-		return catalogFailure(err)
-	}
-	episodePaths, err := client.episodePaths(ctx, libraryID, show.ID)
+	paths, episodePaths, err := catalogSeriesPaths(ctx, client, libraryID, show.ID)
 	if err != nil {
 		return catalogFailure(err)
 	}
@@ -139,6 +135,15 @@ func processSeries(ctx context.Context, client themeCatalog, libraryID string, r
 		return seriesResult{status: "failed", reason: err.Error(), candidate: candidate}
 	}
 	return seriesResult{status: "generated", candidate: candidate}
+}
+
+func catalogSeriesPaths(ctx context.Context, client themeCatalog, libraryID, seriesID string) ([]string, []string, error) {
+	paths, err := client.seriesDirectories(ctx, libraryID, seriesID)
+	if err != nil {
+		return nil, nil, err
+	}
+	episodePaths, err := client.episodePaths(ctx, libraryID, seriesID)
+	return paths, episodePaths, err
 }
 
 func catalogFailure(err error) seriesResult {

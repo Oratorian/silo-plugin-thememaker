@@ -154,6 +154,16 @@ func (t *themeTask) Run(ctx context.Context, req *pluginv1.RunScheduledTaskReque
 }
 
 func (t *themeTask) startTask(mode string) (<-chan taskOutcome, context.CancelFunc, error) {
+	return t.startRun(mode, func(ctx context.Context) (map[string]any, error) {
+		var store previewStateStore
+		if host := sdkruntime.Host(); host != nil {
+			store = host
+		}
+		return t.runTask(ctx, store, mode)
+	})
+}
+
+func (t *themeTask) startRun(mode string, run func(context.Context) (map[string]any, error)) (<-chan taskOutcome, context.CancelFunc, error) {
 	t.runMu.Lock()
 	defer t.runMu.Unlock()
 	if err := t.lifetime.Err(); err != nil {
@@ -171,11 +181,7 @@ func (t *themeTask) startTask(mode string) (<-chan taskOutcome, context.CancelFu
 	t.activeRun = active
 	go func() {
 		defer cancel()
-		var store previewStateStore
-		if host := sdkruntime.Host(); host != nil {
-			store = host
-		}
-		output, err := t.runTask(jobCtx, store, mode)
+		output, err := run(jobCtx)
 		if err != nil {
 			log.Printf("ThemeMaker %s stopped: %v", mode, err)
 		}

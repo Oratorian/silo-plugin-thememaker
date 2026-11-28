@@ -29,11 +29,13 @@ const librariesRoute = "/libraries"
 
 type libraryPage struct {
 	pluginv1.UnimplementedHttpRoutesServer
-	task          *themeTask
-	host          func() librarySelectionStore
-	listLibraries func(context.Context) ([]themeLibrary, error)
-	startPreview  func() error
-	formKey       func() []byte
+	task               *themeTask
+	host               func() librarySelectionStore
+	listLibraries      func(context.Context) ([]themeLibrary, error)
+	startPreview       func() error
+	findRefreshChoices func(context.Context, librarySelectionStore, string, string) ([]refreshChoice, bool, error)
+	startRefresh       func(context.Context, librarySelectionStore, string, string) error
+	formKey            func() []byte
 }
 
 func newLibraryPage(task *themeTask) *libraryPage {
@@ -45,6 +47,8 @@ func newLibraryPage(task *themeTask) *libraryPage {
 			_, _, err := task.startTask("preview")
 			return err
 		},
+		findRefreshChoices: task.findRefreshChoices,
+		startRefresh:       task.startRefresh,
 		formKey: func() []byte {
 			cfg, err := task.configuredSettings()
 			if err != nil || cfg.apiKey == "" {
@@ -104,6 +108,24 @@ func (p *libraryPage) Handle(ctx context.Context, req *pluginv1.HandleHTTPReques
 				}
 			}
 			return libraryPageRedirect(theme, url.Values{"preview": {outcome}}, "#preview"), nil
+		case "refresh_theme":
+			libraryID, seriesID := form.Get("library_id"), form.Get("series_id")
+			if libraryID == "" || seriesID == "" || form.Get("confirm_refresh") != "1" {
+				return libraryPageText(http.StatusBadRequest, "Choose a series and confirm the theme replacement."), nil
+			}
+			outcome := "started"
+			if err := p.startRefresh(ctx, p.host(), libraryID, seriesID); err != nil {
+				switch status.Code(err) {
+				case codes.AlreadyExists:
+					outcome = "busy"
+				case codes.InvalidArgument, codes.FailedPrecondition, codes.NotFound:
+					outcome = "unavailable"
+				default:
+					log.Printf("ThemeMaker could not start the theme refresh: %v", err)
+					outcome = "error"
+				}
+			}
+			return libraryPageRedirect(theme, url.Values{"theme_refresh": {outcome}}, "#refresh"), nil
 		case "":
 			submitted = form["library_id"]
 		default:
@@ -132,6 +154,22 @@ func (p *libraryPage) Handle(ctx context.Context, req *pluginv1.HandleHTTPReques
 		data.PreviewError = "ThemeMaker could not load the latest Preview results. Refresh results and try again."
 	}
 	data.Preview = report
+	switch query["theme_refresh"].GetStringValue() {
+	case "started":
+		data.ThemeRefreshMessage = "Theme refresh requested. Refresh results to check its progress."
+	case "busy":
+		data.ThemeRefreshMessage = "A ThemeMaker task is already running. Try again when it finishes."
+	case "unavailable":
+		data.ThemeRefreshError = "This theme could not be refreshed. Check ThemeMaker settings and search for the series again."
+	case "error":
+		data.ThemeRefreshError = "ThemeMaker could not start the theme refresh. Try again."
+	}
+	themeRefresh, err := readRefreshReport(ctx, host)
+	if err != nil {
+		log.Printf("ThemeMaker could not read its refresh report: %v", err)
+		data.ThemeRefreshError = "ThemeMaker could not load the latest theme refresh results."
+	}
+	data.ThemeRefresh = themeRefresh
 	data.FormToken = p.formToken(viewer, time.Now().Add(10*time.Minute).Unix())
 	libraries, err := p.listLibraries(ctx)
 	if err != nil {
@@ -156,6 +194,30 @@ func (p *libraryPage) Handle(ctx context.Context, req *pluginv1.HandleHTTPReques
 	data.LibraryFormReady = true
 	if method == http.MethodGet {
 		data.Choices = libraryChoices(libraries, selected)
+		search := &data.ThemeRefreshSearch
+		search.LibraryID = query["refresh_library"].GetStringValue()
+		search.Query = strings.TrimSpace(query["refresh_query"].GetStringValue())
+		for _, choice := range data.Choices {
+			if choice.Checked {
+				search.Libraries = append(search.Libraries, choice.themeLibrary)
+			}
+		}
+		if search.LibraryID == "" && len(search.Libraries) > 0 {
+			search.LibraryID = search.Libraries[0].ID
+		}
+		if search.Query != "" {
+			if !slices.ContainsFunc(search.Libraries, func(library themeLibrary) bool { return library.ID == search.LibraryID }) {
+				data.ThemeRefreshError = "Choose a saved library before searching for a series."
+			} else {
+				choices, more, err := p.findRefreshChoices(ctx, host, search.LibraryID, search.Query)
+				if err != nil {
+					log.Printf("ThemeMaker could not search for refreshable themes: %v", err)
+					data.ThemeRefreshError = "ThemeMaker could not search for existing themes. Check the library and try again."
+				} else {
+					search.Results, search.More, search.Searched = choices, more, true
+				}
+			}
+		}
 		data.Saved = query["saved"].GetStringValue() == "1"
 		return renderLibraryPage(http.StatusOK, data)
 	}
@@ -228,17 +290,30 @@ type libraryChoice struct {
 }
 
 type libraryPageData struct {
-	Theme            string
-	Error            string
-	FormToken        string
-	Saved            bool
-	LibraryFormReady bool
-	Choices          []libraryChoice
-	LibraryNames     map[string]string
-	Preview          *previewReport
-	PreviewMessage   string
-	PreviewError     string
-	RefreshToken     string
+	Theme               string
+	Error               string
+	FormToken           string
+	Saved               bool
+	LibraryFormReady    bool
+	Choices             []libraryChoice
+	LibraryNames        map[string]string
+	Preview             *previewReport
+	PreviewMessage      string
+	PreviewError        string
+	RefreshToken        string
+	ThemeRefresh        *refreshReport
+	ThemeRefreshMessage string
+	ThemeRefreshError   string
+	ThemeRefreshSearch  libraryRefreshSearch
+}
+
+type libraryRefreshSearch struct {
+	Libraries []themeLibrary
+	LibraryID string
+	Query     string
+	Searched  bool
+	Results   []refreshChoice
+	More      bool
 }
 
 func libraryChoices(libraries []themeLibrary, selected []string) []libraryChoice {
@@ -304,6 +379,12 @@ var librariesTemplate = template.Must(template.New("libraries").Parse(`<!doctype
     .series { list-style: none; margin: 0 0 .75rem; padding: 0; border-top: 1px solid ButtonBorder; }
     .series li { padding: .65rem 0; border-bottom: 1px solid ButtonBorder; overflow-wrap: anywhere; }
     .series p { margin: .15rem 0 0; }
+    .refresh-search { display: flex; align-items: end; flex-wrap: wrap; gap: .55rem; margin: 1rem 0; }
+    .refresh-search label { display: grid; flex: 1 1 12rem; gap: .25rem; }
+    .refresh-search input, .refresh-search select { width: 100%; min-width: 0; box-sizing: border-box; min-height: 2.75rem; padding: .35rem .5rem; border: 1px solid ButtonBorder; border-radius: .35rem; font: inherit; }
+    .theme-refresh-action { margin-top: .5rem; }
+    .theme-refresh-action summary { display: list-item; width: fit-content; cursor: pointer; color: LinkText; }
+    .theme-refresh-action form { margin-top: .5rem; }
   </style>
 </head>
 <body>
@@ -328,6 +409,67 @@ var librariesTemplate = template.Must(template.New("libraries").Parse(`<!doctype
         {{end}}
         <button type="submit">Save selection</button>
       </form>
+      {{end}}
+    </section>
+    <section id="refresh" aria-labelledby="theme-refresh-heading">
+      <h2 id="theme-refresh-heading">Refresh a theme</h2>
+      <p>Find a series with an existing theme.mp3 and generate a new one from an intro. ThemeMaker keeps a backup of the previous MP3.</p>
+      {{if .ThemeRefreshMessage}}<p class="message" role="status">{{.ThemeRefreshMessage}}</p>{{end}}
+      {{if .ThemeRefreshError}}<p class="message" role="alert">{{.ThemeRefreshError}}</p>{{end}}
+      {{with .ThemeRefresh}}
+        {{if .Title}}<p><strong>{{.Title}}</strong></p>{{end}}
+        {{if eq .Status "running"}}<p>Theme refresh is running.</p>
+        {{else if eq .Status "completed"}}<p>Theme refreshed. The previous MP3 is saved in the series folder as <code>.thememaker-previous-*.mp3.bak</code>.</p>
+        {{else if eq .Status "failed"}}<p role="alert">Theme refresh failed. {{.Error}}</p>{{end}}
+      {{end}}
+      {{if or .ThemeRefresh .ThemeRefreshMessage}}
+      <form method="get" action="#refresh">
+        <input type="hidden" name="refresh" value="{{.RefreshToken}}">
+        {{if .Theme}}<input type="hidden" name="theme" value="{{.Theme}}">{{end}}
+        <button type="submit">Check refresh status</button>
+      </form>
+      {{end}}
+      {{with .ThemeRefreshSearch}}
+        {{if .Libraries}}
+        <form class="refresh-search" method="get" action="#refresh">
+          <input type="hidden" name="refresh" value="{{$.RefreshToken}}">
+          {{if $.Theme}}<input type="hidden" name="theme" value="{{$.Theme}}">{{end}}
+          {{$libraryID := .LibraryID}}
+          <label>Library
+            <select name="refresh_library" required>
+              {{range .Libraries}}<option value="{{.ID}}"{{if eq .ID $libraryID}} selected{{end}}>{{.Name}}</option>{{end}}
+            </select>
+          </label>
+          <label>Series title <input type="search" name="refresh_query" value="{{.Query}}" maxlength="512" required></label>
+          <button type="submit">Find series</button>
+        </form>
+        {{else if $.LibraryFormReady}}
+          <p>Save at least one library above to search for a series.</p>
+        {{end}}
+        {{if .Searched}}
+          {{if .Results}}
+          <ul class="series" aria-label="Series with an existing theme MP3">
+            {{range .Results}}
+            <li>
+              <strong>{{.Title}}</strong>
+              <details class="theme-refresh-action">
+                <summary aria-label="Refresh theme for {{.Title}}">Refresh theme</summary>
+                <form method="post">
+                  <input type="hidden" name="form_token" value="{{$.FormToken}}">
+                  <input type="hidden" name="library_id" value="{{.LibraryID}}">
+                  <input type="hidden" name="series_id" value="{{.SeriesID}}">
+                  <label><input type="checkbox" name="confirm_refresh" value="1" required> <span>Replace the existing theme.mp3 for {{.Title}}</span></label>
+                  <button type="submit" name="action" value="refresh_theme">Refresh theme</button>
+                </form>
+              </details>
+            </li>
+            {{end}}
+          </ul>
+          {{else}}
+          <p>No matching series with an existing theme.mp3.</p>
+          {{end}}
+          {{if .More}}<p>More series match. Enter a more specific title to narrow the results.</p>{{end}}
+        {{end}}
       {{end}}
     </section>
     <section id="preview" aria-labelledby="preview-heading">
