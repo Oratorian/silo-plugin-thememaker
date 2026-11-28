@@ -4,8 +4,41 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
+
+func TestSiloClientListsSeriesAndMixedLibrariesFromPrimaryProfile(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer sa_test" {
+			t.Errorf("unexpected method or API authorization on %s", r.URL.Path)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/api/v2/profiles":
+			_, _ = io.WriteString(w, `{"items":[{"id":"child"},{"id":"owner","is_primary":true}]}`)
+		case "/api/v2/user/libraries":
+			if r.Header.Get("X-Profile-Id") != "owner" {
+				t.Error("library discovery should use the same primary profile as catalog reads")
+			}
+			_, _ = io.WriteString(w, `{"items":[{"id":"10","name":"Mixed","type":"mixed"},{"id":"2","name":"Movies","type":"movies"},{"id":"5","name":"TV Shows","type":"series"},{"id":"6","name":"Books","type":"audiobooks"}]}`)
+		default:
+			t.Errorf("unexpected API request %s", r.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	client, err := newSiloClient(server.URL, "sa_test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	libraries, err := client.listThemeLibraries(t.Context())
+	want := []themeLibrary{{ID: "10", Name: "Mixed"}, {ID: "5", Name: "TV Shows"}}
+	if err != nil || !slices.Equal(libraries, want) {
+		t.Fatalf("libraries = %+v, err = %v, want %+v", libraries, err, want)
+	}
+}
 
 func TestSiloClientUsesStoredIntroFromSelectedLibrary(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

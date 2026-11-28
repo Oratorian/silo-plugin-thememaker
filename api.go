@@ -33,6 +33,11 @@ type catalogSeries struct {
 	Title string
 }
 
+type themeLibrary struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 type episodeFile struct {
 	ID              string
 	Path            string
@@ -82,6 +87,35 @@ func newSiloClient(baseURL, apiKey string) (*siloClient, error) {
 		},
 		episodeIndex: make(map[string]map[string][]adminCatalogItem),
 	}, nil
+}
+
+func (c *siloClient) listThemeLibraries(ctx context.Context) ([]themeLibrary, error) {
+	profile, err := c.primaryProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var result struct {
+		Items []struct {
+			themeLibrary
+			Type string `json:"type"`
+		} `json:"items"`
+	}
+	if err := c.get(ctx, "/user/libraries", nil, profile, &result); err != nil {
+		return nil, fmt.Errorf("list Silo libraries: %w", err)
+	}
+	if result.Items == nil {
+		return nil, fmt.Errorf("Silo library response is missing its items list")
+	}
+	libraries := make([]themeLibrary, 0, len(result.Items))
+	for _, library := range result.Items {
+		switch library.Type {
+		case "series", "tv", "mixed":
+			if library.ID != "" {
+				libraries = append(libraries, library.themeLibrary)
+			}
+		}
+	}
+	return libraries, nil
 }
 
 func (c *siloClient) listSeries(ctx context.Context, libraryID string) ([]catalogSeries, error) {
