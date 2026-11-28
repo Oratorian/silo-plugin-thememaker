@@ -5,6 +5,11 @@
   "silo_api_version": "v1",
   "category": "Media",
   "stay_running": true,
+  "supported_platforms": [
+    { "os": "linux", "arch": "amd64" },
+    { "os": "linux", "arch": "arm64" },
+    { "os": "windows", "arch": "amd64" }
+  ],
   "presentation": {
     "display_name": "ThemeMaker",
     "summary": "Create TV theme songs from the intro markers Silo already has.",
@@ -41,7 +46,7 @@
             "label": "Silo URL",
             "description": "Use the base URL this plugin can reach.",
             "control": "ADMIN_FORM_CONTROL_TEXT",
-            "placeholder": "http://127.0.0.1:8080",
+            "placeholder": "http://127.0.0.1:8090",
             "required": true
           },
           {
