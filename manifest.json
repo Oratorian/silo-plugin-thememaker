@@ -15,7 +15,12 @@
     "summary": "Create TV theme songs from the intro markers Silo already has.",
     "description_markdown": "ThemeMaker picks a representative marked episode in each series and extracts its intro as theme.mp3. You can refresh a selected series from the ThemeMaker admin page and keep a backup of its previous MP3.",
     "setup_markdown": "Save your Silo URL, administrator API key, and local media root. Open ThemeMaker Libraries and Preview from the plugin actions to select libraries and run a preview before enabling generation.",
+    "homepage_url": "https://github.com/Oratorian/silo-plugin-thememaker",
+    "source_url": "https://github.com/Oratorian/silo-plugin-thememaker",
+    "support_url": "https://github.com/Oratorian/silo-plugin-thememaker/issues",
+    "changelog_url": "https://github.com/Oratorian/silo-plugin-thememaker/releases",
     "publisher_name": "Oratorian",
+    "publisher_url": "https://github.com/Oratorian",
     "license_spdx": "GPL-3.0-only"
   },
   "capabilities": [

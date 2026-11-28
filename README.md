@@ -35,9 +35,19 @@ Preview defaults to startup. Generate defaults to 03:19 in the Silo process time
 
 Silo discovers the saved audio through library monitoring or a scan. If the theme does not appear after generation, scan the library. Turn on **Theme music** in the web profile's title page settings to hear it. [Silo theme audio](https://github.com/Silo-Server/silo-server/blob/main/docs/catalog-api.md#local-theme-songs)
 
+## Network access and data
+
+ThemeMaker sends authenticated GET requests to the Silo URL you configure and refuses redirects. It reads the selected libraries, catalog file paths, and stored intro markers. Silo stores the API key as a plugin secret and keeps the library selection and latest Preview and refresh reports in plugin state.
+
+FFmpeg reads local episode files. ThemeMaker writes `theme.mp3`, temporary encoding files, and explicit refresh backups in the selected series folders under the configured media root.
+
+## Support
+
+Report setup problems and bugs on [GitHub Issues](https://github.com/Oratorian/silo-plugin-thememaker/issues). Include the ThemeMaker and Silo versions, your platform, and the relevant Preview or refresh error with private paths and credentials removed.
+
 ## Build
 
-Use Go 1.26 or newer. Run `go test ./...` from the repository root.
+Use Go 1.26.11 or newer. Run `go test ./...` from the repository root.
 
 ### Windows PowerShell
 

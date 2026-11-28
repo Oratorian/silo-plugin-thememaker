@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  GOFLAGS: -mod=readonly
+  GOWORK: 'off'
+
+jobs:
+  checks:
+    name: Go checks (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410e16353ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check module integrity
+        run: go mod verify
+      - name: Check formatting
+        shell: bash
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
+      - name: Run Go vet
+        run: go vet ./...
+      - name: Run tests
+        run: go test -count=1 ./...
+      - name: Build and check the embedded manifest
+        shell: bash
+        run: |
+          mkdir -p dist
+          go build -trimpath -o dist/thememaker.exe .
+          version=$(jq -er .version manifest.json)
+          ./dist/thememaker.exe manifest | jq -e --arg version "$version" '
+            .pluginId == "oratorian.thememaker" and
+            .version == $version and
+            .presentation.licenseSpdx == "GPL-3.0-only"
+          '
+      - name: Check reachable Go vulnerabilities
+        if: runner.os == 'Linux'
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
