@@ -1,10 +1,141 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestPublishRefreshedThemePreservesPreviousMP3AndCuratedAudio(t *testing.T) {
+	series, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer series.Close()
+	if err := series.Mkdir("theme-music", 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []struct{ path, contents string }{
+		{themeName, "previous theme"},
+		{"theme.flac", "curated theme"},
+		{filepath.Join("theme-music", "theme.mp3"), "curated folder theme"},
+		{".stage.tmp", "new theme"},
+	} {
+		if err := series.WriteFile(file.path, []byte(file.contents), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original, err := refreshTarget(series)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishRefreshedTheme(t.Context(), series, original, ".stage.tmp"); err != nil {
+		t.Fatal(err)
+	}
+	backups, err := fs.Glob(series.FS(), ".thememaker-previous-*.mp3.bak")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("backup files = %v, err = %v", backups, err)
+	}
+	for _, file := range []struct{ path, contents string }{
+		{themeName, "new theme"},
+		{backups[0], "previous theme"},
+		{"theme.flac", "curated theme"},
+		{filepath.Join("theme-music", "theme.mp3"), "curated folder theme"},
+	} {
+		got, err := series.ReadFile(file.path)
+		if err != nil || string(got) != file.contents {
+			t.Errorf("%s = %q, err = %v; want %q", file.path, got, err, file.contents)
+		}
+	}
+}
+
+func TestPublishRefreshedThemeRefusesRemovedOrReplacedTarget(t *testing.T) {
+	for _, change := range []struct {
+		name     string
+		replace  bool
+		expected error
+	}{
+		{"removed", false, errRefreshThemeUnavailable},
+		{"replaced", true, errRefreshThemeChanged},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			series, err := os.OpenRoot(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer series.Close()
+			if err := series.WriteFile(themeName, []byte("old"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			original, err := refreshTarget(series)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := series.WriteFile(".stage.tmp", []byte("new"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := series.Remove(themeName); err != nil {
+				t.Fatal(err)
+			}
+			if change.replace {
+				if err := series.WriteFile(themeName, []byte("separately replaced theme"), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := publishRefreshedTheme(t.Context(), series, original, ".stage.tmp"); !errors.Is(err, change.expected) {
+				t.Fatalf("publish returned %v, want %v", err, change.expected)
+			}
+			got, err := series.ReadFile(themeName)
+			if change.replace {
+				if err != nil || string(got) != "separately replaced theme" {
+					t.Fatalf("replaced theme = %q, err = %v", got, err)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("removed theme should stay absent: %v", err)
+			}
+			backups, err := fs.Glob(series.FS(), ".thememaker-previous-*.mp3.bak")
+			if err != nil || len(backups) != 0 {
+				t.Fatalf("backup files = %v, err = %v", backups, err)
+			}
+		})
+	}
+}
+
+func TestRefreshThemeLeavesExistingThemeWhenEncodingCannotStart(t *testing.T) {
+	series, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer series.Close()
+	if err := series.WriteFile("theme.m4a", []byte("curated"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if canRefresh, err := refreshableTheme(series); err != nil || canRefresh {
+		t.Fatalf("curated alternate theme was offered for refresh: %t, %v", canRefresh, err)
+	}
+	if err := series.WriteFile(themeName, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if canRefresh, err := refreshableTheme(series); err != nil || !canRefresh {
+		t.Fatalf("flat MP3 was not offered for refresh: %t, %v", canRefresh, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := refreshTheme(ctx, ".missing-ffmpeg", ".input.mkv", series, introMarker{StartSeconds: 1, EndSeconds: 5}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("refresh returned %v, want context cancellation", err)
+	}
+	got, err := series.ReadFile(themeName)
+	if err != nil || string(got) != "original" {
+		t.Fatalf("theme = %q, err = %v", got, err)
+	}
+	privateFiles, err := fs.Glob(series.FS(), ".thememaker-*")
+	if err != nil || len(privateFiles) != 0 {
+		t.Fatalf("private files = %v, err = %v", privateFiles, err)
+	}
+}
 
 func TestSeriesDirectoryUsesSelectedLibraryAndSeasonLayout(t *testing.T) {
 	tests := []struct {

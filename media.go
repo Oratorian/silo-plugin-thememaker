@@ -207,42 +207,17 @@ func hasExistingTheme(series *os.Root) (bool, error) {
 }
 
 var errThemeExists = errors.New("a theme already exists")
+var errRefreshThemeUnavailable = errors.New("refresh requires an existing regular theme.mp3")
+var errRefreshThemeChanged = errors.New("theme.mp3 changed during refresh")
 
 func writeTheme(ctx context.Context, ffmpeg, sourcePath string, series *os.Root, intro introMarker) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	tempName := ".thememaker-" + rand.Text() + ".tmp"
-	file, err := series.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	tempName, err := encodeTheme(ctx, ffmpeg, sourcePath, series, intro)
 	if err != nil {
-		return fmt.Errorf("create temporary theme: %w", err)
-	}
-	defer series.Remove(tempName)
-	defer file.Close()
-
-	duration := intro.EndSeconds - intro.StartSeconds
-	filters := fmt.Sprintf("afade=t=in:d=0.35,afade=t=out:st=%.3f:d=0.6", duration-0.6)
-	cmd := exec.CommandContext(ctx, ffmpeg,
-		"-nostdin", "-hide_banner", "-loglevel", "error", "-abort_on", "empty_output",
-		"-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,mpegts,avi,asf,flv,mpeg,mpegvideo,ogg",
-		"-ss", fmt.Sprintf("%.3f", intro.StartSeconds), "-i", sourcePath, "-t", fmt.Sprintf("%.3f", duration),
-		"-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-af", filters,
-		"-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2", "-f", "mp3", "pipe:1")
-	cmd.Stdout = file
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("FFmpeg could not encode the intro audio: %w", err)
-	}
-	if err := file.Sync(); err != nil {
-		return fmt.Errorf("flush theme audio: %w", err)
-	}
-	if err := file.Close(); err != nil {
-		return fmt.Errorf("close theme audio: %w", err)
-	}
-	if err := ctx.Err(); err != nil {
 		return err
 	}
+	defer series.Remove(tempName)
 	if exists, err := hasExistingTheme(series); err != nil {
 		return fmt.Errorf("check for existing themes: %w", err)
 	} else if exists {
@@ -255,4 +230,127 @@ func writeTheme(ctx context.Context, ffmpeg, sourcePath string, series *os.Root,
 		return fmt.Errorf("publish theme.mp3: %w", err)
 	}
 	return nil
+}
+
+func refreshableTheme(series *os.Root) (bool, error) {
+	_, err := refreshTarget(series)
+	if errors.Is(err, errRefreshThemeUnavailable) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func refreshTarget(series *os.Root) (fs.FileInfo, error) {
+	info, err := series.Lstat(themeName)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errRefreshThemeUnavailable
+	}
+	if err != nil {
+		return nil, fmt.Errorf("inspect theme.mp3: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errRefreshThemeUnavailable
+	}
+	return info, nil
+}
+
+func refreshTheme(ctx context.Context, ffmpeg, sourcePath string, series *os.Root, intro introMarker) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	original, err := refreshTarget(series)
+	if err != nil {
+		return err
+	}
+	tempName, err := encodeTheme(ctx, ffmpeg, sourcePath, series, intro)
+	if err != nil {
+		return err
+	}
+	defer series.Remove(tempName)
+	return publishRefreshedTheme(ctx, series, original, tempName)
+}
+
+func publishRefreshedTheme(ctx context.Context, series *os.Root, original fs.FileInfo, tempName string) error {
+	current, err := refreshTarget(series)
+	if err != nil {
+		return err
+	}
+	if !sameThemeFile(original, current) {
+		return errRefreshThemeChanged
+	}
+	backupName := ".thememaker-previous-" + rand.Text() + ".mp3.bak"
+	if err := series.Link(themeName, backupName); err != nil {
+		return fmt.Errorf("preserve previous theme.mp3: %w", err)
+	}
+	keepBackup := false
+	defer func() {
+		if !keepBackup {
+			_ = series.Remove(backupName)
+		}
+	}()
+	backup, err := series.Lstat(backupName)
+	if err != nil {
+		return fmt.Errorf("inspect previous theme backup: %w", err)
+	}
+	if !sameThemeFile(original, backup) {
+		return errRefreshThemeChanged
+	}
+	current, err = refreshTarget(series)
+	if err != nil || !sameThemeFile(original, current) {
+		return errRefreshThemeChanged
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	keepBackup = true
+	if err := series.Rename(tempName, themeName); err != nil {
+		return fmt.Errorf("replace theme.mp3 (previous theme saved as %s): %w", backupName, err)
+	}
+	return nil
+}
+
+func sameThemeFile(original, current fs.FileInfo) bool {
+	return current.Mode().IsRegular() && os.SameFile(original, current) &&
+		original.Size() == current.Size() && original.ModTime().Equal(current.ModTime())
+}
+
+func encodeTheme(ctx context.Context, ffmpeg, sourcePath string, series *os.Root, intro introMarker) (string, error) {
+	tempName := ".thememaker-" + rand.Text() + ".tmp"
+	file, err := series.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+	if err != nil {
+		return "", fmt.Errorf("create temporary theme: %w", err)
+	}
+	encoded := false
+	defer func() {
+		if !encoded {
+			_ = file.Close()
+			_ = series.Remove(tempName)
+		}
+	}()
+
+	duration := intro.EndSeconds - intro.StartSeconds
+	filters := fmt.Sprintf("afade=t=in:d=0.35,afade=t=out:st=%.3f:d=0.6", duration-0.6)
+	cmd := exec.CommandContext(ctx, ffmpeg,
+		"-nostdin", "-hide_banner", "-loglevel", "error", "-abort_on", "empty_output",
+		"-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,mpegts,avi,asf,flv,mpeg,mpegvideo,ogg",
+		"-ss", fmt.Sprintf("%.3f", intro.StartSeconds), "-i", sourcePath, "-t", fmt.Sprintf("%.3f", duration),
+		"-map", "0:a:0", "-map_metadata", "-1", "-map_chapters", "-1", "-af", filters,
+		"-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2", "-f", "mp3", "pipe:1")
+	cmd.Stdout = file
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return "", fmt.Errorf("FFmpeg could not encode the intro audio: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return "", fmt.Errorf("flush theme audio: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return "", fmt.Errorf("close theme audio: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	encoded = true
+	return tempName, nil
 }
